@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Build a platform | Data Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body>
+  <main class="studio-shell">
+    <section class="studio-hero">
+      <div>
+        <div class="eyebrow">Mongo Data Control</div>
+        <h1>Manage platform records from the site</h1>
+        <p>
+          Create, edit, inspect, and delete `students`, `faculties`, `sections`, `assignments`, `submissions`,
+          structured `assignmentFeedback`, and `courseEvaluations` directly from this interface.
+        </p>
+      </div>
+
+      <div class="hero-actions">
+        <a class="ghost-link" href="index.html">Home</a>
+        <a class="ghost-link" href="faculty.html">Faculty</a>
+        <a class="ghost-link" href="student.html">Student</a>
+        <span class="source-pill" id="adminSource">MongoDB</span>
+      </div>
+    </section>
+
+    <section class="studio-grid">
+      <article class="studio-card">
+        <h2>Overview</h2>
+        <div class="stats-grid" id="statsGrid"></div>
+      </article>
+
+      <article class="studio-card">
+        <div class="card-head">
+          <h2>Collection Browser</h2>
+          <select id="collectionSelect"></select>
+        </div>
+        <div class="record-list" id="recordList"></div>
+      </article>
+
+      <article class="studio-card">
+        <div class="card-head">
+          <h2>Record Editor</h2>
+          <div class="editor-actions">
+            <button id="newRecordBtn" type="button">New</button>
+            <button id="saveRecordBtn" type="button">Save</button>
+            <button id="deleteRecordBtn" type="button" class="danger-btn">Delete</button>
+          </div>
+        </div>
+        <p class="muted">Edit JSON directly. This works for create and update operations.</p>
+        <textarea id="recordEditor" class="editor-area" spellcheck="false"></textarea>
+        <p class="status-line" id="editorStatus"></p>
+      </article>
+
+      <article class="studio-card">
+        <h2>Top Mistake Tags</h2>
+        <div class="category-list" id="categoryList"></div>
+      </article>
+    </section>
+  </main>
+
+  <script src="admin.js"></script>
+</body>
+</html>

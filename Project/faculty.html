@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Build a platform | Faculty Portal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="portal-body">
+  <section id="facultyLoginView" class="auth-shell">
+    <div class="auth-intro">
+      <a class="back-link" href="index.html">Back to Home</a>
+      <div class="hero-kicker">Faculty Portal</div>
+      <h1>Instructor login with live dashboard data</h1>
+      <p class="hero-text">
+        Sign in through the backend, load your sections, review submissions, and monitor real class-wide learning gaps.
+      </p>
+    </div>
+
+    <div class="glass-card auth-card">
+      <div class="card-heading">
+        <div>
+          <h2>Faculty Login</h2>
+          <p class="muted-text">Use email, faculty ID, or full name from your database.</p>
+        </div>
+        <span class="source-chip" id="facultyAccountSource">Loading accounts...</span>
+      </div>
+
+      <form id="facultyLoginForm" class="auth-form">
+        <label class="field-stack">
+          <span>Identifier</span>
+          <input id="facultyIdentifier" type="text" placeholder="faculty email, ID, or name" required>
+        </label>
+        <label class="field-stack">
+          <span>Password</span>
+          <input id="facultyPassword" type="password" placeholder="leave blank if your DB has no password field">
+        </label>
+        <button class="btn btn-primary" type="submit">Login as Faculty</button>
+      </form>
+
+      <div class="account-list" id="facultyAccountList"></div>
+      <p class="form-message" id="facultyLoginMessage"></p>
+    </div>
+  </section>
+
+  <div id="facultyDashboardView" class="dashboard-shell hidden">
+    <aside class="sidebar-panel">
+      <div class="brand-block">
+        <div class="brand-logo">EP</div>
+        <div>
+          <strong>Build a platform</strong>
+          <span>Faculty Analytics</span>
+        </div>
+      </div>
+
+      <nav class="nav-stack">
+        <a class="nav-item active" href="#facultyOverview">Overview</a>
+        <a class="nav-item" href="#facultyAnalytics">Analytics</a>
+        <a class="nav-item" href="#facultyFeedback">Grading Desk</a>
+      </nav>
+
+      <div class="sidebar-user">
+        <div class="avatar-ring" id="facultyAvatar">FA</div>
+        <div>
+          <strong id="facultyName">Faculty Name</strong>
+          <span id="facultyEmail">faculty@email.com</span>
+        </div>
+      </div>
+
+      <button id="facultyLogoutBtn" class="btn btn-ghost full-width" type="button">Logout</button>
+    </aside>
+
+    <main class="dashboard-main">
+      <header class="dashboard-top" id="facultyOverview">
+        <div>
+          <div class="hero-kicker">Instructor Command Center</div>
+          <h1>Faculty performance view</h1>
+          <p class="hero-text">A live black-and-green dashboard driven by backend data, student submissions, and grading analytics.</p>
+        </div>
+
+        <div class="toolbar">
+          <label class="inline-field">
+            <span>Class</span>
+            <select id="sectionSelect"></select>
+          </label>
+          <span class="source-chip" id="facultyDataSource">Data source</span>
+        </div>
+      </header>
+
+      <section class="content-grid">
+        <div class="stats-grid" id="summaryGrid"></div>
+
+        <article class="glass-card dashboard-card">
+          <div class="card-heading">
+            <div>
+              <h2>Assignment Manager</h2>
+              <p class="muted-text">Create assignments for the selected section and track submissions.</p>
+            </div>
+          </div>
+
+          <form id="sectionCreateForm" class="feedback-form">
+            <label class="field-stack full-span">
+              <span>New Section Name</span>
+              <input id="sectionNameInput" type="text" placeholder="e.g. CSE-A" required>
+            </label>
+            <label class="field-stack full-span">
+              <span>Course</span>
+              <input id="sectionCourseInput" type="text" placeholder="e.g. DBMS">
+            </label>
+            <label class="field-stack full-span">
+              <span>Mistake Tags (comma separated, optional)</span>
+              <input id="sectionTagsInput" type="text" placeholder="Wrong normalization, Missing join condition, ...">
+            </label>
+            <button class="btn btn-ghost full-span" type="submit">Create Section</button>
+          </form>
+          <p class="form-message" id="sectionCreateMessage"></p>
+
+          <form id="assignmentCreateForm" class="feedback-form">
+            <label class="field-stack full-span">
+              <span>Title</span>
+              <input id="assignmentTitleInput" type="text" placeholder="Assignment title" required>
+            </label>
+            <label class="field-stack">
+              <span>Due Date</span>
+              <input id="assignmentDueInput" type="datetime-local">
+            </label>
+            <label class="field-stack">
+              <span>Max Score</span>
+              <input id="assignmentMaxScoreInput" type="number" min="0" max="1000" value="100">
+            </label>
+            <label class="field-stack full-span">
+              <span>Description</span>
+              <textarea id="assignmentDescriptionInput" rows="4" placeholder="Instructions / problem statement"></textarea>
+            </label>
+            <label class="field-stack full-span">
+              <span>Upload File (optional)</span>
+              <input id="assignmentFileInput" type="file" accept="*/*">
+              <small class="field-hint">Faculty can upload PDF, assignment sheet, ZIP, DOCX, or any file up to 5 MB.</small>
+            </label>
+            <button class="btn btn-secondary full-span" type="submit">Create Assignment</button>
+          </form>
+          <p class="form-message" id="assignmentCreateMessage"></p>
+
+          <div id="facultyAssignmentsList" class="stack-list"></div>
+        </article>
+
+        <div class="split-grid">
+          <article class="glass-card dashboard-card">
+            <div class="card-heading">
+              <div>
+                <h2>Students Requiring Attention</h2>
+                <p class="muted-text">Lowest current performers based on tracked feedback and scores.</p>
+              </div>
+            </div>
+            <div id="attentionList" class="stack-list"></div>
+          </article>
+
+          <article class="glass-card dashboard-card">
+            <div class="card-heading">
+              <div>
+                <h2>Recent Activity</h2>
+                <p class="muted-text">Latest feedback actions recorded for this faculty view.</p>
+              </div>
+            </div>
+            <div id="activityList" class="stack-list"></div>
+          </article>
+        </div>
+
+        <article class="glass-card dashboard-card">
+          <div class="card-heading">
+            <div>
+              <h2>At-risk Students (Auto-detected)</h2>
+              <p class="muted-text">Flagged when the last 3 recorded scores decline consecutively.</p>
+            </div>
+          </div>
+          <div id="atRiskList" class="stack-list"></div>
+        </article>
+
+        <div class="split-grid" id="facultyAnalytics">
+          <article class="glass-card dashboard-card">
+            <div class="card-heading">
+              <div>
+                <h2>Common Mistake Categories</h2>
+                <p class="muted-text">Repeated patterns extracted from assignment feedback.</p>
+              </div>
+            </div>
+            <div id="mistakeBars" class="bars"></div>
+          </article>
+
+          <article class="glass-card dashboard-card">
+            <div class="card-heading">
+              <div>
+                <h2>Grading Tone Mix</h2>
+                <p class="muted-text">Positive, neutral, and constructive balance across graded submissions.</p>
+              </div>
+            </div>
+            <div class="donut-wrap">
+              <div class="donut-chart" id="donutChart">
+                <div class="donut-center">
+                  <strong id="donutScore">0%</strong>
+                  <span>Positive</span>
+                </div>
+              </div>
+              <div class="legend-row">
+                <span><i class="dot dot-green"></i>Positive</span>
+                <span><i class="dot dot-slate"></i>Neutral</span>
+                <span><i class="dot dot-lime"></i>Constructive</span>
+              </div>
+            </div>
+          </article>
+        </div>
+
+        <article class="glass-card dashboard-card">
+          <div class="card-heading">
+            <div>
+              <h2>Submission Queue</h2>
+              <p class="muted-text">Recent student work waiting for grading in the selected section.</p>
+            </div>
+          </div>
+          <div id="submissionQueue" class="stack-list"></div>
+        </article>
+
+        <article class="glass-card dashboard-card">
+          <div class="card-heading">
+            <div>
+              <h2>Learning Gaps</h2>
+              <p class="muted-text">Priority concepts where the class is struggling right now.</p>
+            </div>
+          </div>
+          <div id="gapsGrid" class="gaps-grid"></div>
+        </article>
+
+        <article class="glass-card dashboard-card">
+          <div class="card-heading">
+            <div>
+              <h2>Topic-wise Weakness</h2>
+              <p class="muted-text">Topics with the highest frequency of mistake tags.</p>
+            </div>
+          </div>
+          <div id="weakTopicsList" class="stack-list"></div>
+        </article>
+
+        <div class="split-grid" id="facultyFeedback">
+          <article class="glass-card dashboard-card">
+            <div class="card-heading">
+              <div>
+                <h2>Grading Desk</h2>
+                <p class="muted-text">Grade a submission and refresh the analytics immediately.</p>
+              </div>
+              <span class="source-chip" id="courseBadge">Section</span>
+            </div>
+
+            <form id="feedbackForm" class="feedback-form">
+              <label class="field-stack full-span">
+                <span>Pending Submission</span>
+                <select id="submissionSelect"></select>
+              </label>
+              <div class="glass-subcard full-span" id="submissionPreviewCard">
+                <div class="card-heading">
+                  <div>
+                    <h2>Submission Preview</h2>
+                    <p class="muted-text">Review uploaded text or files before grading.</p>
+                  </div>
+                </div>
+                <div id="submissionPreview" class="report-grid"></div>
+              </div>
+              <label class="field-stack">
+                <span>Student</span>
+                <select id="studentSelect" required></select>
+              </label>
+              <label class="field-stack">
+                <span>Assignment</span>
+                <select id="assignmentSelect" required></select>
+              </label>
+              <label class="field-stack full-span">
+                <span>Tags (comma separated)</span>
+                <input id="tagInput" type="text" list="tagOptions" placeholder="Logic Error, Conceptual Mistake, Syntax Error">
+                <datalist id="tagOptions"></datalist>
+              </label>
+              <label class="field-stack full-span">
+                <span>Score</span>
+                <input id="scoreInput" type="number" min="0" max="100" placeholder="Enter score" required>
+              </label>
+              <label class="field-stack full-span">
+                <span>Assignment Feedback</span>
+                <textarea id="feedbackInput" rows="7" placeholder="Write assignment feedback here..." required></textarea>
+              </label>
+              <div class="glass-subcard full-span">
+                <div class="card-heading">
+                  <div>
+                    <h2>Detected Preview</h2>
+                    <p class="muted-text">Live category and tone hints from your draft.</p>
+                  </div>
+                </div>
+                <div id="feedbackPreview" class="chip-row"></div>
+              </div>
+              <button class="btn btn-primary full-span" type="submit">Save Grade</button>
+            </form>
+            <p class="form-message" id="feedbackMessage"></p>
+          </article>
+
+          <article class="glass-card dashboard-card">
+            <div class="card-heading">
+              <div>
+                <h2>Student Report Preview</h2>
+                <p class="muted-text">Quick student-facing summary generated from backend feedback history.</p>
+              </div>
+            </div>
+            <div id="studentReport" class="report-grid"></div>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="script.js"></script>
+</body>
+</html>

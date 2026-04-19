@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <!-- <title>Build a platform | Feedback Intelligence</title> -->
+   <title>FeedbackIQ</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="landing-body">
+  <main class="landing-shell dark-shell">
+    <section class="landing-hero-panel">
+      <p>FEEDBACKIQ</p>
+<h1>Structured Feedback Analytics for Faculty</h1>
+      <!-- <p class="hero-text"> -->
+        <!-- A black-and-green command center for assignment review, repeated mistake detection, learning-gap analysis,
+        and student-facing progress reporting powered by your backend data.
+      </p> -->
+
+      <div class="hero-actions">
+        <a class="btn btn-primary" href="faculty.html">Faculty Login</a>
+        <a class="btn btn-secondary" href="student.html">Student Login</a>
+        <a class="btn btn-ghost" href="admin.html">Data Studio</a>
+      </div>
+
+      <div class="hero-feature-grid">
+        <article class="glass-card feature-card">
+          <span class="feature-chip">Faculty</span>
+          <h2>Assignment Feedback Workspace</h2>
+          <p>Review submissions, write comments, score work, and monitor section-level performance.</p>
+        </article>
+        <article class="glass-card feature-card">
+          <span class="feature-chip">Analytics</span>
+          <h2>Common Mistake Tracking</h2>
+          <p>Surface recurring issues like code quality, edge-case handling, documentation, and analysis gaps.</p>
+        </article>
+        <article class="glass-card feature-card">
+          <span class="feature-chip">Students</span>
+          <h2>Personalized Feedback Reports</h2>
+          <p>Give each learner a clearer view of strengths, improvement areas, and recent performance signals.</p>
+        </article>
+      </div>
+    </section>
+
+    <aside class="landing-side-panel glass-card">
+      <div class="panel-topline">
+        <span class="source-chip" id="landingSource">Loading data source...</span>
+      </div>
+      <h3>Platform snapshot</h3>
+      <div class="mini-stats" id="landingStats"></div>
+      <div class="preview-bars">
+        <span></span>
+        <span></span>
+        <span></span>
+        <span></span>
+        <span></span>
+      </div>
+      <div class="side-note">
+        Sign in as faculty to see the analytics dashboard, or as a student to view personalized reports generated from the same backend.
+      </div>
+    </aside>
+  </main>
+
+  <script src="script.js"></script>
+</body>
+</html>

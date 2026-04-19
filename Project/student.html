@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Build a platform | Student Portal</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="portal-body">
+  <section id="studentLoginView" class="auth-shell">
+    <div class="auth-intro">
+      <a class="back-link" href="index.html">Back to Home</a>
+      <div class="hero-kicker">Student Portal</div>
+      <h1>Personalized learning reports from your submission and grading history</h1>
+      <p class="hero-text">
+        Sign in as a student and view strengths, common improvement areas, grading history, and progress signals based on instructor feedback.
+      </p>
+    </div>
+
+    <div class="glass-card auth-card">
+      <div class="card-heading">
+        <div>
+          <h2>Student Login</h2>
+          <p class="muted-text">Use student email, ID, or full name from your database.</p>
+        </div>
+        <span class="source-chip" id="studentAccountSource">Loading accounts...</span>
+      </div>
+
+      <form id="studentLoginForm" class="auth-form">
+        <label class="field-stack">
+          <span>Identifier</span>
+          <input id="studentIdentifier" type="text" placeholder="student email, ID, or name" required>
+        </label>
+        <label class="field-stack">
+          <span>Password</span>
+          <input id="studentPassword" type="password" placeholder="leave blank if your DB has no password field">
+        </label>
+        <button class="btn btn-primary" type="submit">Login as Student</button>
+      </form>
+
+      <div class="account-list" id="studentAccountList"></div>
+      <p class="form-message" id="studentLoginMessage"></p>
+    </div>
+  </section>
+
+  <section id="studentDashboardView" class="student-shell hidden">
+    <header class="student-top glass-card">
+      <div>
+        <div class="hero-kicker">Student Growth Dashboard</div>
+        <h1 id="studentName">Student Name</h1>
+        <p class="hero-text" id="studentMeta">student@email.com</p>
+      </div>
+      <div class="toolbar">
+        <span class="source-chip" id="studentDataSource">Data source</span>
+        <button id="studentLogoutBtn" class="btn btn-ghost" type="button">Logout</button>
+      </div>
+    </header>
+
+    <section class="content-grid">
+      <div class="stats-grid" id="studentStatsGrid"></div>
+
+      <div class="split-grid">
+        <article class="glass-card dashboard-card">
+          <div class="card-heading">
+            <div>
+              <h2>Latest Grade</h2>
+              <p class="muted-text">Your most recent instructor note and score.</p>
+            </div>
+          </div>
+          <div id="studentLatestFeedback" class="report-grid"></div>
+        </article>
+
+        <article class="glass-card dashboard-card">
+          <div class="card-heading">
+            <div>
+              <h2>Grading Tone Snapshot</h2>
+              <p class="muted-text">A quick view of how your graded submissions are distributed.</p>
+            </div>
+          </div>
+          <div class="tone-stack" id="studentToneBreakdown"></div>
+        </article>
+      </div>
+
+      <article class="glass-card dashboard-card">
+        <div class="card-heading">
+          <div>
+            <h2>Assigned Tasks</h2>
+            <p class="muted-text">See exactly what your faculty assigned, including instructions, due date, and attachment.</p>
+          </div>
+        </div>
+        <div id="studentAssignedTasks" class="history-list"></div>
+      </article>
+
+      <div class="split-grid">
+        <article class="glass-card dashboard-card">
+          <div class="card-heading">
+            <div>
+              <h2>Submit Assignment</h2>
+              <p class="muted-text">Send work to your faculty so it enters the grading workflow.</p>
+            </div>
+          </div>
+          <form id="studentSubmissionForm" class="feedback-form">
+            <label class="field-stack">
+              <span>Assignment</span>
+              <select id="studentAssignmentSelect" required></select>
+            </label>
+            <label class="field-stack full-span">
+              <span>Your Work</span>
+              <textarea id="studentSubmissionInput" rows="6" placeholder="Paste your answer, code summary, or submission details here..."></textarea>
+            </label>
+            <label class="field-stack full-span">
+              <span>Upload File (optional)</span>
+              <input id="studentSubmissionFile" type="file" accept="*/*" />
+              <small class="field-hint">Any file type allowed, maximum size 5 MB.</small>
+            </label>
+            <button class="btn btn-primary full-span" type="submit">Submit Work</button>
+          </form>
+          <p class="form-message" id="studentSubmissionMessage"></p>
+        </article>
+
+        <article class="glass-card dashboard-card">
+          <div class="card-heading">
+            <div>
+              <h2>Strength Areas</h2>
+              <p class="muted-text">Concepts where your feedback is strongest.</p>
+            </div>
+          </div>
+          <div id="studentStrengths" class="chip-row"></div>
+        </article>
+
+        <article class="glass-card dashboard-card">
+          <div class="card-heading">
+            <div>
+              <h2>Improvement Areas</h2>
+              <p class="muted-text">Topics that appear most often in constructive guidance.</p>
+            </div>
+          </div>
+          <div id="studentImprovements" class="chip-row"></div>
+        </article>
+      </div>
+
+      <article class="glass-card dashboard-card">
+        <div class="card-heading">
+          <div>
+            <h2>Grading History</h2>
+            <p class="muted-text">Assignment-by-assignment record of your reviewed work.</p>
+          </div>
+        </div>
+        <div id="studentHistory" class="history-list"></div>
+      </article>
+
+      <div class="split-grid">
+        <article class="glass-card dashboard-card">
+          <div class="card-heading">
+            <div>
+              <h2>Repeated Mistakes</h2>
+              <p class="muted-text">Tags that show up most often in faculty grading.</p>
+            </div>
+          </div>
+          <div id="studentTopMistakes" class="history-list"></div>
+        </article>
+
+        <article class="glass-card dashboard-card">
+          <div class="card-heading">
+            <div>
+              <h2>Suggestions</h2>
+              <p class="muted-text">Personalized next steps built from your report data.</p>
+            </div>
+          </div>
+          <div id="studentSuggestions" class="history-list"></div>
+        </article>
+      </div>
+
+      <article class="glass-card dashboard-card">
+        <div class="card-heading">
+          <div>
+            <h2>Submission History</h2>
+            <p class="muted-text">Everything you have sent for review.</p>
+          </div>
+        </div>
+        <div id="studentSubmissions" class="history-list"></div>
+      </article>
+    </section>
+  </section>
+
+  <script src="script.js"></script>
+</body>
+</html>
