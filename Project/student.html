@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Build a platform | Student Portal</title>
+  <title>FeedbackIQ | Student Portal</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -36,7 +36,10 @@
         </label>
         <label class="field-stack">
           <span>Password</span>
-          <input id="studentPassword" type="password" placeholder="leave blank if your DB has no password field">
+          <div class="password-row">
+            <input id="studentPassword" type="password" placeholder="leave blank if your DB has no password field">
+            <button class="btn btn-secondary password-toggle" type="button" data-toggle-password data-target="studentPassword">Show</button>
+          </div>
         </label>
         <button class="btn btn-primary" type="submit">Login as Student</button>
       </form>
@@ -55,6 +58,7 @@
       </div>
       <div class="toolbar">
         <span class="source-chip" id="studentDataSource">Data source</span>
+        <button id="studentRefreshBtn" class="btn btn-secondary" type="button">Refresh Data</button>
         <button id="studentLogoutBtn" class="btn btn-ghost" type="button">Logout</button>
       </div>
     </header>
@@ -139,6 +143,40 @@
             </div>
           </div>
           <div id="studentImprovements" class="chip-row"></div>
+        </article>
+
+        <article class="glass-card dashboard-card">
+          <div class="card-heading">
+            <div>
+              <h2>Account Security</h2>
+              <p class="muted-text">Update your password without leaving the portal.</p>
+            </div>
+          </div>
+          <form id="studentPasswordForm" class="feedback-form">
+            <label class="field-stack full-span">
+              <span>Current Password</span>
+              <div class="password-row">
+                <input id="studentCurrentPassword" type="password" required>
+                <button class="btn btn-secondary password-toggle" type="button" data-toggle-password data-target="studentCurrentPassword">Show</button>
+              </div>
+            </label>
+            <label class="field-stack">
+              <span>New Password</span>
+              <div class="password-row">
+                <input id="studentNewPassword" type="password" minlength="8" required>
+                <button class="btn btn-secondary password-toggle" type="button" data-toggle-password data-target="studentNewPassword">Show</button>
+              </div>
+            </label>
+            <label class="field-stack">
+              <span>Confirm Password</span>
+              <div class="password-row">
+                <input id="studentConfirmPassword" type="password" minlength="8" required>
+                <button class="btn btn-secondary password-toggle" type="button" data-toggle-password data-target="studentConfirmPassword">Show</button>
+              </div>
+            </label>
+            <button class="btn btn-secondary full-span" type="submit">Update Password</button>
+          </form>
+          <p class="form-message" id="studentPasswordMessage"></p>
         </article>
       </div>
 

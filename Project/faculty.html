@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Build a platform | Faculty Portal</title>
+  <title>FeedbackIQ | Faculty Portal</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
@@ -36,7 +36,10 @@
         </label>
         <label class="field-stack">
           <span>Password</span>
-          <input id="facultyPassword" type="password" placeholder="leave blank if your DB has no password field">
+          <div class="password-row">
+            <input id="facultyPassword" type="password" placeholder="leave blank if your DB has no password field">
+            <button class="btn btn-secondary password-toggle" type="button" data-toggle-password data-target="facultyPassword">Show</button>
+          </div>
         </label>
         <button class="btn btn-primary" type="submit">Login as Faculty</button>
       </form>
@@ -49,9 +52,9 @@
   <div id="facultyDashboardView" class="dashboard-shell hidden">
     <aside class="sidebar-panel">
       <div class="brand-block">
-        <div class="brand-logo">EP</div>
+        <div class="brand-logo">FQ</div>
         <div>
-          <strong>Build a platform</strong>
+          <strong>FeedbackIQ</strong>
           <span>Faculty Analytics</span>
         </div>
       </div>
@@ -78,7 +81,7 @@
         <div>
           <div class="hero-kicker">Instructor Command Center</div>
           <h1>Faculty performance view</h1>
-          <p class="hero-text">A live black-and-green dashboard driven by backend data, student submissions, and grading analytics.</p>
+          <p class="hero-text">A live workflow for grading, class insight tracking, and faster follow-up on recurring student mistakes.</p>
         </div>
 
         <div class="toolbar">
@@ -87,6 +90,7 @@
             <select id="sectionSelect"></select>
           </label>
           <span class="source-chip" id="facultyDataSource">Data source</span>
+          <button id="facultyRefreshBtn" class="btn btn-secondary" type="button">Refresh Data</button>
         </div>
       </header>
 
@@ -310,6 +314,40 @@
               </div>
             </div>
             <div id="studentReport" class="report-grid"></div>
+          </article>
+
+          <article class="glass-card dashboard-card">
+            <div class="card-heading">
+              <div>
+                <h2>Account Security</h2>
+                <p class="muted-text">Rotate your faculty password from inside the dashboard.</p>
+              </div>
+            </div>
+            <form id="facultyPasswordForm" class="feedback-form">
+              <label class="field-stack full-span">
+                <span>Current Password</span>
+                <div class="password-row">
+                  <input id="facultyCurrentPassword" type="password" required>
+                  <button class="btn btn-secondary password-toggle" type="button" data-toggle-password data-target="facultyCurrentPassword">Show</button>
+                </div>
+              </label>
+              <label class="field-stack">
+                <span>New Password</span>
+                <div class="password-row">
+                  <input id="facultyNewPassword" type="password" minlength="8" required>
+                  <button class="btn btn-secondary password-toggle" type="button" data-toggle-password data-target="facultyNewPassword">Show</button>
+                </div>
+              </label>
+              <label class="field-stack">
+                <span>Confirm Password</span>
+                <div class="password-row">
+                  <input id="facultyConfirmPassword" type="password" minlength="8" required>
+                  <button class="btn btn-secondary password-toggle" type="button" data-toggle-password data-target="facultyConfirmPassword">Show</button>
+                </div>
+              </label>
+              <button class="btn btn-secondary full-span" type="submit">Update Password</button>
+            </form>
+            <p class="form-message" id="facultyPasswordMessage"></p>
           </article>
         </div>
       </section>

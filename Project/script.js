@@ -1,5 +1,7 @@
 const apiBase = window.location.origin;
 const SESSION_KEY = "edupulse-session";
+const THEME_KEY = "feedbackiq-theme";
+const REQUEST_TIMEOUT_MS = 15000;
 
 const state = {
   facultySession: null,
@@ -9,6 +11,37 @@ const state = {
 };
 
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+
+function getStoredTheme() {
+  return localStorage.getItem(THEME_KEY) || "dark";
+}
+
+function applyTheme(theme) {
+  const nextTheme = theme === "light" ? "light" : "dark";
+  document.documentElement.setAttribute("data-theme", nextTheme);
+  localStorage.setItem(THEME_KEY, nextTheme);
+
+  const button = document.getElementById("themeToggleFab");
+  if (button) button.textContent = nextTheme === "light" ? "Sunlight" : "Moonlight";
+}
+
+function initializeThemeToggle() {
+  applyTheme(getStoredTheme());
+
+  let button = document.getElementById("themeToggleFab");
+  if (!button) {
+    button = document.createElement("button");
+    button.type = "button";
+    button.id = "themeToggleFab";
+    button.className = "theme-fab";
+    document.body.appendChild(button);
+  }
+
+  applyTheme(getStoredTheme());
+  button.addEventListener("click", () => {
+    applyTheme(getStoredTheme() === "light" ? "dark" : "light");
+  });
+}
 
 function getSession() {
   try {
@@ -44,18 +77,32 @@ async function requestJson(url, options = {}) {
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...optionHeaders
   };
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
-  const response = await fetch(url, { ...fetchOptions, headers });
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw new Error(payload.message || payload.error || `Request failed with status ${response.status}`);
+  try {
+    const response = await fetch(url, { ...fetchOptions, headers, signal: controller.signal });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(payload.message || payload.error || `Request failed with status ${response.status}`);
+    }
+
+    if (payload && payload.success === false) {
+      throw new Error(payload.message || "Request failed.");
+    }
+
+    return payload && payload.success === true ? payload.data : payload;
+  } catch (error) {
+    if (error?.name === "AbortError") {
+      throw new Error("The server is taking too long to respond. Please try again.");
+    }
+    if (error instanceof TypeError) {
+      throw new Error("Unable to reach the server. Check that the backend is running and try again.");
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
   }
-
-  if (payload && payload.success === false) {
-    throw new Error(payload.message || "Request failed.");
-  }
-
-  return payload && payload.success === true ? payload.data : payload;
 }
 
 function initials(name = "") {
@@ -80,6 +127,20 @@ function setSourceBadge(id, source) {
   badge.textContent = source === "mongo" ? "MongoDB Live Data" : "Data Source Unavailable";
 }
 
+function formatShortDate(value) {
+  if (!value) return "Unknown date";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "Unknown date";
+  return date.toLocaleString();
+}
+
+function setButtonBusy(button, busy, label = "") {
+  if (!button) return;
+  if (!button.dataset.defaultLabel) button.dataset.defaultLabel = button.textContent;
+  button.disabled = Boolean(busy);
+  button.textContent = busy ? label : button.dataset.defaultLabel;
+}
+
 function escapeHtml(value) {
   return String(value ?? "")
     .replace(/&/g, "&amp;")
@@ -87,6 +148,25 @@ function escapeHtml(value) {
     .replace(/>/g, "&gt;")
     .replace(/\"/g, "&quot;")
     .replace(/'/g, "&#39;");
+}
+
+function escapeAttribute(value) {
+  return escapeHtml(value).replace(/`/g, "&#96;");
+}
+
+function safeUrl(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+
+  try {
+    const resolved = new URL(raw, window.location.origin);
+    if (!["http:", "https:"].includes(resolved.protocol)) return "";
+    return resolved.origin === window.location.origin
+      ? `${resolved.pathname}${resolved.search}${resolved.hash}`
+      : resolved.href;
+  } catch (_error) {
+    return "";
+  }
 }
 
 function formatDueDate(value) {
@@ -121,9 +201,10 @@ function createAccountButtons(containerId, accounts, inputId) {
   if (!container) return;
 
   container.innerHTML = accounts.map((account) => `
-    <button class="account-pill" type="button" data-identifier="${account.email || account.id || account.name}">
-      <strong>${account.name}</strong>
-      <span>${account.email || account.id}</span>
+    <button class="account-pill" type="button" data-identifier="${escapeAttribute(account.email || account.id || account.name)}">
+      <strong>${escapeHtml(account.name)}</strong>
+      <span>${escapeHtml(account.email || account.id)}</span>
+      <small>${account.hasPassword ? "Password set" : "No password required yet"}</small>
     </button>
   `).join("");
 
@@ -140,42 +221,52 @@ async function loadLandingSummary() {
   if (!stats) return;
 
   stats.innerHTML = `
-    <article class="mini-stat"><span>Loading</span><strong>â€¦</strong></article>
-    <article class="mini-stat"><span>Loading</span><strong>â€¦</strong></article>
-    <article class="mini-stat"><span>Loading</span><strong>â€¦</strong></article>
+    <article class="mini-stat"><span>Loading</span><strong>...</strong></article>
+    <article class="mini-stat"><span>Loading</span><strong>...</strong></article>
+    <article class="mini-stat"><span>Loading</span><strong>...</strong></article>
   `;
   const sourceBadge = document.getElementById("landingSource");
   if (sourceBadge) sourceBadge.textContent = "Loading...";
 
-  const summary = await requestJson(`${apiBase}/api/platform/summary`);
-  setSourceBadge("landingSource", summary.source);
+  try {
+    const summary = await requestJson(`${apiBase}/api/platform/summary`);
+    setSourceBadge("landingSource", summary.source);
 
-  stats.innerHTML = [
-    ["Faculties", summary.counts.faculties],
-    ["Students", summary.counts.students],
-    ["Sections", summary.counts.sections],
-    ["Assignments", summary.counts.assignments],
-    ["Submissions", summary.counts.submissions],
-    ["Feedback", summary.counts.assignmentFeedback]
-  ].map(([label, value]) => `
-    <article class="mini-stat">
-      <span>${label}</span>
-      <strong>${value}</strong>
-    </article>
-  `).join("");
+    stats.innerHTML = [
+      ["Faculties", summary.counts.faculties],
+      ["Students", summary.counts.students],
+      ["Sections", summary.counts.sections],
+      ["Assignments", summary.counts.assignments],
+      ["Submissions", summary.counts.submissions],
+      ["Feedback", summary.counts.assignmentFeedback]
+    ].map(([label, value]) => `
+      <article class="mini-stat">
+        <span>${escapeHtml(label)}</span>
+        <strong>${escapeHtml(value)}</strong>
+      </article>
+    `).join("");
+  } catch (error) {
+    if (sourceBadge) sourceBadge.textContent = "Backend unavailable";
+    stats.innerHTML = `<article class="mini-stat is-alert"><span>Status</span><strong>Offline</strong></article>`;
+    console.error(error);
+  }
 }
 
 async function loadAccountOptions(role) {
   const listId = role === "faculty" ? "facultyAccountList" : "studentAccountList";
   const list = document.getElementById(listId);
-  if (list) list.innerHTML = `<p class="muted-text">Loading accountsâ€¦</p>`;
-
-  const response = await requestJson(`${apiBase}/api/auth/accounts?role=${encodeURIComponent(role)}`);
+  if (list) list.innerHTML = `<p class="muted-text">Loading accounts...</p>`;
   const sourceId = role === "faculty" ? "facultyAccountSource" : "studentAccountSource";
   const inputId = role === "faculty" ? "facultyIdentifier" : "studentIdentifier";
 
-  setSourceBadge(sourceId, response.source);
-  createAccountButtons(listId, response.accounts, inputId);
+  try {
+    const response = await requestJson(`${apiBase}/api/auth/accounts?role=${encodeURIComponent(role)}`);
+    setSourceBadge(sourceId, response.source);
+    createAccountButtons(listId, response.accounts, inputId);
+  } catch (error) {
+    if (list) list.innerHTML = `<p class="muted-text">Accounts could not be loaded right now.</p>`;
+    setMessage(role === "faculty" ? "facultyLoginMessage" : "studentLoginMessage", error.message, true);
+  }
 }
 
 async function login(role, identifier, password) {
@@ -193,11 +284,11 @@ function renderSummaryCards(cards) {
   grid.innerHTML = cards.map((card) => `
     <article class="glass-card stat-card">
       <div class="stat-top">
-        <span>${card.title}</span>
-        <span class="stat-badge ${card.toneClass}">${card.icon}</span>
+        <span>${escapeHtml(card.title)}</span>
+        <span class="stat-badge ${escapeAttribute(card.toneClass)}">${escapeHtml(card.icon)}</span>
       </div>
-      <strong>${card.value}</strong>
-      <p>${card.note}</p>
+      <strong>${escapeHtml(card.value)}</strong>
+      <p>${escapeHtml(card.note)}</p>
     </article>
   `).join("");
 }
@@ -210,12 +301,12 @@ function renderAttentionList(items) {
     <article class="list-card">
       <div class="list-head">
         <div>
-          <strong>${item.name}</strong>
-          <span>${item.email}</span>
+          <strong>${escapeHtml(item.name)}</strong>
+          <span>${escapeHtml(item.email)}</span>
         </div>
-        <strong class="danger-value">${item.score}%</strong>
+        <strong class="danger-value">${escapeHtml(item.score)}%</strong>
       </div>
-      <p>${item.summary}</p>
+      <p>${escapeHtml(item.summary)}</p>
     </article>
   `).join("");
 }
@@ -228,10 +319,10 @@ function renderActivity(items) {
     <article class="list-card">
       <div class="list-head">
         <div>
-          <strong>${item.title}</strong>
-          <span>${item.time}</span>
+          <strong>${escapeHtml(item.title)}</strong>
+          <span>${escapeHtml(item.time)}</span>
         </div>
-        <strong>${item.score}</strong>
+        <strong>${escapeHtml(item.score)}</strong>
       </div>
     </article>
   `).join("");
@@ -245,11 +336,11 @@ function renderMistakes(items) {
 
   container.innerHTML = items.map((item) => `
     <div class="bar-row">
-      <div class="bar-label">${item.label}</div>
+      <div class="bar-label">${escapeHtml(item.label)}</div>
       <div class="bar-track">
         <span class="bar-fill" style="width:${item.score ?? Math.max(8, Math.round((Number(item.hits || 0) / maxHits) * 100))}%"></span>
       </div>
-      <strong>${item.hits}</strong>
+      <strong>${escapeHtml(item.hits)}</strong>
     </div>
   `).join("");
 }
@@ -279,12 +370,12 @@ function renderLearningGaps(items) {
   container.innerHTML = items.map((item) => `
     <article class="gap-card ${item.level}">
       <div class="list-head">
-        <strong>${item.title}</strong>
-        <span class="level-pill ${item.level}">${item.level}</span>
+        <strong>${escapeHtml(item.title)}</strong>
+        <span class="level-pill ${escapeAttribute(item.level)}">${escapeHtml(item.level)}</span>
       </div>
-      <p>${item.impact}</p>
+      <p>${escapeHtml(item.impact)}</p>
       <ul>
-        ${item.actions.map((action) => `<li>${action}</li>`).join("")}
+        ${item.actions.map((action) => `<li>${escapeHtml(action)}</li>`).join("")}
       </ul>
     </article>
   `).join("");
@@ -303,8 +394,8 @@ function renderWeakTopics(items) {
     <article class="list-card">
       <div class="list-head">
         <div>
-          <strong>${item.topic}</strong>
-          <span>${item.mistakeCount} tag hits</span>
+          <strong>${escapeHtml(item.topic)}</strong>
+          <span>${escapeHtml(item.mistakeCount)} tag hits</span>
         </div>
         <strong>Weak</strong>
       </div>
@@ -325,13 +416,13 @@ function renderPendingSubmissions(items) {
     <article class="list-card">
       <div class="list-head">
         <div>
-          <strong>${item.studentName}</strong>
-          <span>${item.assignmentTitle || item.assignmentId}</span>
+          <strong>${escapeHtml(item.studentName)}</strong>
+          <span>${escapeHtml(item.assignmentTitle || item.assignmentId)}</span>
         </div>
-        <strong>${item.reviewStatus || "pending"}</strong>
+        <strong>${escapeHtml(item.reviewStatus || "pending")}</strong>
       </div>
-      <p>${item.content || "No submission text provided."}</p>
-      ${item.fileUrl ? `<p><a class="ghost-link" href="${item.fileUrl}" target="_blank" rel="noopener">View uploaded file</a></p>` : ""}
+      <p>${escapeHtml(item.content || "No submission text provided.")}</p>
+      ${safeUrl(item.fileUrl) ? `<p><a class="ghost-link" href="${safeUrl(item.fileUrl)}" target="_blank" rel="noopener">View uploaded file</a></p>` : ""}
     </article>
   `).join("");
 }
@@ -360,13 +451,13 @@ function renderAssignmentManager(dashboard) {
       <article class="list-card">
         <div class="list-head">
           <div>
-            <strong>${assignment.title}</strong>
-            <span>${due} - Max ${assignment.maxScore} - ${count} submissions</span>
+            <strong>${escapeHtml(assignment.title)}</strong>
+            <span>${escapeHtml(due)} - Max ${escapeHtml(assignment.maxScore)} - ${escapeHtml(count)} submissions</span>
           </div>
-          <strong>${assignment.topic || ""}</strong>
+          <strong>${escapeHtml(assignment.topic || "")}</strong>
         </div>
-        ${assignment.description ? `<p>${assignment.description}</p>` : ""}
-        ${assignment.fileUrl ? `<p><a class="ghost-link" href="${assignment.fileUrl}" target="_blank" rel="noopener">Open ${escapeHtml(assignment.fileOriginalName || "attachment")}</a></p>` : ""}
+        ${assignment.description ? `<p>${escapeHtml(assignment.description)}</p>` : ""}
+        ${safeUrl(assignment.fileUrl) ? `<p><a class="ghost-link" href="${safeUrl(assignment.fileUrl)}" target="_blank" rel="noopener">Open ${escapeHtml(assignment.fileOriginalName || "attachment")}</a></p>` : ""}
       </article>
     `;
   }).join("");
@@ -389,12 +480,12 @@ function renderAtRiskStudents(dashboard) {
       <article class="list-card">
         <div class="list-head">
           <div>
-            <strong>${student.name || item.studentId}</strong>
-            <span>${student.email || ""}</span>
+            <strong>${escapeHtml(student.name || item.studentId)}</strong>
+            <span>${escapeHtml(student.email || "")}</span>
           </div>
-          <strong class="danger-value">${item.averageScore}%</strong>
+          <strong class="danger-value">${escapeHtml(item.averageScore)}%</strong>
         </div>
-        <p>Last 3 scores: ${(item.last3 || []).slice().reverse().join(" -> ")}</p>
+        <p>Last 3 scores: ${escapeHtml((item.last3 || []).slice().reverse().join(" -> "))}</p>
       </article>
     `;
   }).join("");
@@ -411,8 +502,8 @@ function renderSectionAndStudentOptions(dashboard) {
     const classes = dashboard.classes || [];
     sectionSelect.innerHTML = classes.length
       ? classes.map((klass) => `
-        <option value="${klass.id}" ${dashboard.class?.id === klass.id ? "selected" : ""}>
-          ${klass.name}${klass.course ? ` - ${klass.course}` : ""}
+        <option value="${escapeAttribute(klass.id)}" ${dashboard.class?.id === klass.id ? "selected" : ""}>
+          ${escapeHtml(klass.name)}${klass.course ? ` - ${escapeHtml(klass.course)}` : ""}
         </option>
       `).join("")
       : `<option value="">No sections available</option>`;
@@ -420,13 +511,13 @@ function renderSectionAndStudentOptions(dashboard) {
 
   if (studentSelect) {
     studentSelect.innerHTML = dashboard.students.map((student) => `
-      <option value="${student.id}">${student.name} - ${student.email}</option>
+      <option value="${escapeAttribute(student.id)}">${escapeHtml(student.name)} - ${escapeHtml(student.email)}</option>
     `).join("");
   }
 
   if (assignmentSelect) {
     assignmentSelect.innerHTML = dashboard.assignments.map((assignment) => `
-      <option value="${assignment.id}">${assignment.title}${assignment.topic ? ` - ${assignment.topic}` : ""}</option>
+      <option value="${escapeAttribute(assignment.id)}">${escapeHtml(assignment.title)}${assignment.topic ? ` - ${escapeHtml(assignment.topic)}` : ""}</option>
     `).join("");
   }
 
@@ -434,8 +525,8 @@ function renderSectionAndStudentOptions(dashboard) {
     submissionSelect.innerHTML = [
       `<option value="">Create grade without linked submission</option>`,
       ...dashboard.pendingSubmissions.map((submission) => `
-        <option value="${submission.id}" data-student="${submission.studentId}" data-assignment="${submission.assignmentId}">
-          ${submission.studentName} - ${submission.assignmentTitle || submission.assignmentId}
+        <option value="${escapeAttribute(submission.id)}" data-student="${escapeAttribute(submission.studentId)}" data-assignment="${escapeAttribute(submission.assignmentId)}">
+          ${escapeHtml(submission.studentName)} - ${escapeHtml(submission.assignmentTitle || submission.assignmentId)}
         </option>
       `)
     ].join("");
@@ -485,7 +576,7 @@ function renderFeedbackPreview(text) {
 
   const chips = analyzeFeedback(text);
   preview.innerHTML = chips.map((item) => `
-    <span class="inline-chip ${item.className}">${item.label}</span>
+    <span class="inline-chip ${escapeAttribute(item.className)}">${escapeHtml(item.label)}</span>
   `).join("");
 
   const tagInput = document.getElementById("tagInput");
@@ -534,21 +625,21 @@ function renderFacultySubmissionPreview(submissionId) {
   node.innerHTML = `
     <article class="report-block">
       <span class="mini-label">Student</span>
-      <strong>${submission.studentName || submission.studentId}</strong>
-      <p>${submission.studentEmail || ""}</p>
+      <strong>${escapeHtml(submission.studentName || submission.studentId)}</strong>
+      <p>${escapeHtml(submission.studentEmail || "")}</p>
     </article>
     <article class="report-block">
       <span class="mini-label">Assignment</span>
-      <strong>${submission.assignmentTitle || submission.assignmentId}</strong>
-      <p>${submission.submittedAt ? new Date(submission.submittedAt).toLocaleString() : ""}</p>
+      <strong>${escapeHtml(submission.assignmentTitle || submission.assignmentId)}</strong>
+      <p>${escapeHtml(submission.submittedAt ? new Date(submission.submittedAt).toLocaleString() : "")}</p>
     </article>
     <article class="report-block">
       <span class="mini-label">Text</span>
-      <p>${submission.content ? submission.content : "No submission text provided."}</p>
+      <p>${escapeHtml(submission.content ? submission.content : "No submission text provided.")}</p>
     </article>
     <article class="report-block">
       <span class="mini-label">File</span>
-      ${submission.fileUrl ? `<p><a class="ghost-link" href="${submission.fileUrl}" target="_blank" rel="noopener">Open uploaded file</a></p>` : `<p>No file uploaded.</p>`}
+      ${safeUrl(submission.fileUrl) ? `<p><a class="ghost-link" href="${safeUrl(submission.fileUrl)}" target="_blank" rel="noopener">Open uploaded file</a></p>` : `<p>No file uploaded.</p>`}
     </article>
   `;
 }
@@ -562,14 +653,14 @@ async function loadSectionTagOptions(sectionId) {
   }
 
   const response = await requestJson(`${apiBase}/api/metadata/tags?sectionId=${encodeURIComponent(sectionId)}`, { authRole: "faculty" });
-  datalist.innerHTML = (response.tags || []).map((tag) => `<option value="${tag}"></option>`).join("");
+  datalist.innerHTML = (response.tags || []).map((tag) => `<option value="${escapeAttribute(tag)}"></option>`).join("");
 }
 
 async function loadFacultyDashboard(sectionId = "") {
   if (!state.facultySession) return;
 
   const summaryGrid = document.getElementById("summaryGrid");
-  if (summaryGrid) summaryGrid.innerHTML = `<p class="muted-text">Loading dashboardâ€¦</p>`;
+  if (summaryGrid) summaryGrid.innerHTML = `<p class="muted-text">Loading dashboard...</p>`;
 
   const dashboard = await requestJson(`${apiBase}/api/faculty/dashboard?facultyId=${encodeURIComponent(state.facultySession.id)}&section=${encodeURIComponent(sectionId)}`, { authRole: "faculty" });
   state.facultyDashboard = dashboard;
@@ -613,23 +704,23 @@ async function loadStudentPreview(studentId) {
   reportNode.innerHTML = `
     <article class="report-block">
       <span class="mini-label">Student</span>
-      <strong>${report.student.name}</strong>
-      <p>${report.student.email}</p>
+      <strong>${escapeHtml(report.student.name)}</strong>
+      <p>${escapeHtml(report.student.email)}</p>
     </article>
     <article class="report-block">
       <span class="mini-label">Latest Grade</span>
-      <strong>${report.latestFeedback?.assignmentTitle || "No grade yet"}</strong>
-      <p>${report.latestFeedback?.comments || "No assignment feedback available yet."}</p>
+      <strong>${escapeHtml(report.latestFeedback?.assignmentTitle || "No grade yet")}</strong>
+      <p>${escapeHtml(report.latestFeedback?.comments || "No assignment feedback available yet.")}</p>
     </article>
     <article class="report-block">
       <span class="mini-label">Top Mistakes</span>
       <div class="chip-row">
-        ${(report.topMistakes.length ? report.topMistakes.map((item) => item.label) : ["No repeated pattern"]).map((item) => `<span class="inline-chip chip-lime">${item}</span>`).join("")}
+        ${(report.topMistakes.length ? report.topMistakes.map((item) => item.label) : ["No repeated pattern"]).map((item) => `<span class="inline-chip chip-lime">${escapeHtml(item)}</span>`).join("")}
       </div>
     </article>
     <article class="report-block">
       <span class="mini-label">Suggestions</span>
-      <p>${report.suggestions[0] || "Keep submitting work regularly."}</p>
+      <p>${escapeHtml(report.suggestions[0] || "Keep submitting work regularly.")}</p>
     </article>
   `;
 }
@@ -659,7 +750,7 @@ async function saveFeedback(event) {
       facultyId: state.facultySession.id,
       studentId: document.getElementById("studentSelect").value,
       assignmentId: assignmentSelect.value,
-      assignmentTitle: assignmentTitle.split(" — ")[0],
+      assignmentTitle: assignmentTitle.split(" - ")[0],
       submissionId: submissionSelect?.value || "",
       score: Number(document.getElementById("scoreInput").value),
       comments: document.getElementById("feedbackInput").value.trim(),
@@ -751,6 +842,61 @@ function showStudentDashboard() {
   document.getElementById("studentDashboardView")?.classList.remove("hidden");
 }
 
+function initializePasswordToggles() {
+  document.querySelectorAll("[data-toggle-password]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const input = document.getElementById(button.dataset.target || "");
+      if (!input) return;
+      const visible = input.type === "text";
+      input.type = visible ? "password" : "text";
+      button.textContent = visible ? "Show" : "Hide";
+    });
+  });
+}
+
+async function changePassword(role, event) {
+  event.preventDefault();
+  const prefix = role === "faculty" ? "faculty" : "student";
+  const form = document.getElementById(`${prefix}PasswordForm`);
+  const messageId = `${prefix}PasswordMessage`;
+  const currentInput = document.getElementById(`${prefix}CurrentPassword`);
+  const nextInput = document.getElementById(`${prefix}NewPassword`);
+  const confirmInput = document.getElementById(`${prefix}ConfirmPassword`);
+  const submitButton = form?.querySelector('button[type="submit"]');
+
+  if (!currentInput || !nextInput || !confirmInput) return;
+
+  if (nextInput.value.trim().length < 8) {
+    setMessage(messageId, "Use at least 8 characters for the new password.", true);
+    return;
+  }
+
+  if (nextInput.value !== confirmInput.value) {
+    setMessage(messageId, "New password and confirm password do not match.", true);
+    return;
+  }
+
+  try {
+    setButtonBusy(submitButton, true, "Updating...");
+    const response = await requestJson(`${apiBase}/api/auth/change-password`, {
+      authRole: role,
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        currentPassword: currentInput.value,
+        newPassword: nextInput.value
+      })
+    });
+
+    form?.reset();
+    setMessage(messageId, response.message || "Password updated successfully.");
+  } catch (error) {
+    setMessage(messageId, error.message, true);
+  } finally {
+    setButtonBusy(submitButton, false);
+  }
+}
+
 async function initializeFacultyPage() {
   await loadAccountOptions("faculty");
 
@@ -805,6 +951,14 @@ async function initializeFacultyPage() {
     createSection(event).catch((error) => setMessage("sectionCreateMessage", error.message, true));
   });
 
+  document.getElementById("facultyRefreshBtn")?.addEventListener("click", () => {
+    loadFacultyDashboard(document.getElementById("sectionSelect")?.value || "").catch((error) => setMessage("feedbackMessage", error.message, true));
+  });
+
+  document.getElementById("facultyPasswordForm")?.addEventListener("submit", (event) => {
+    changePassword("faculty", event);
+  });
+
   document.getElementById("facultyLogoutBtn")?.addEventListener("click", () => {
     clearRoleSession("faculty");
     window.location.reload();
@@ -840,16 +994,6 @@ function renderStudentStats(report) {
   `).join("");
 }
 
-function populateStudentAssignmentOptions(report) {
-  const select = document.getElementById("studentAssignmentSelect");
-  if (!select) return;
-
-  const assignments = report.assignments || [];
-  select.innerHTML = assignments.map((assignment) => `
-    <option value="${assignment.id}">${assignment.title}${assignment.topic ? ` - ${assignment.topic}` : ""}</option>
-  `).join("");
-}
-
 function renderStudentSubmissions(report) {
   const container = document.getElementById("studentSubmissions");
   if (!container) return;
@@ -863,13 +1007,13 @@ function renderStudentSubmissions(report) {
     <article class="history-card">
       <div class="list-head">
         <div>
-          <strong>${item.assignmentTitle || item.assignmentId}</strong>
-          <span>${item.status}</span>
+          <strong>${escapeHtml(item.assignmentTitle || item.assignmentId)}</strong>
+          <span>${escapeHtml(item.status)}</span>
         </div>
-        <strong>${new Date(item.submittedAt).toLocaleDateString("en-US")}</strong>
+        <strong>${escapeHtml(new Date(item.submittedAt).toLocaleDateString("en-US"))}</strong>
       </div>
-      <p>${item.content || "No submission text recorded."}</p>
-      ${item.fileUrl ? `<p><a class="ghost-link" href="${item.fileUrl}" target="_blank" rel="noopener">Open uploaded file</a></p>` : ""}
+      <p>${escapeHtml(item.content || "No submission text recorded.")}</p>
+      ${safeUrl(item.fileUrl) ? `<p><a class="ghost-link" href="${safeUrl(item.fileUrl)}" target="_blank" rel="noopener">Open uploaded file</a></p>` : ""}
     </article>
   `).join("");
 }
@@ -888,9 +1032,10 @@ function renderStudentReport(report) {
 
   document.getElementById("studentLatestFeedback").innerHTML = report.latestFeedback ? `
     <article class="report-block">
-      <span class="mini-label">${report.latestFeedback.assignmentTitle}</span>
-      <strong>${report.latestFeedback.score}%</strong>
-      <p>${report.latestFeedback.comments}</p>
+      <span class="mini-label">${escapeHtml(report.latestFeedback.assignmentTitle)}</span>
+      <strong>${escapeHtml(report.latestFeedback.score)}%</strong>
+      <p>${escapeHtml(report.latestFeedback.comments)}</p>
+      <p>${escapeHtml(formatShortDate(report.latestFeedback.createdAt))}</p>
     </article>
   ` : `<article class="report-block"><p>No assignment grade has been added yet.</p></article>`;
 
@@ -900,42 +1045,46 @@ function renderStudentReport(report) {
     ["Constructive", report.toneBreakdown.constructive, "chip-lime"]
   ].map(([label, value, style]) => `
     <div class="tone-line">
-      <span>${label}</span>
-      <strong class="${style}">${value}</strong>
+      <span>${escapeHtml(label)}</span>
+      <strong class="${escapeAttribute(style)}">${escapeHtml(value)}</strong>
     </div>
   `).join("");
 
   document.getElementById("studentStrengths").innerHTML = (report.strengths.length ? report.strengths : ["Keep building confidence"]).map((item) => `
-    <span class="inline-chip chip-positive">${item}</span>
+    <span class="inline-chip chip-positive">${escapeHtml(item)}</span>
   `).join("");
 
   document.getElementById("studentImprovements").innerHTML = (report.improvements.length ? report.improvements : ["No repeated issue detected"]).map((item) => `
-    <span class="inline-chip chip-lime">${item}</span>
+    <span class="inline-chip chip-lime">${escapeHtml(item)}</span>
   `).join("");
 
   document.getElementById("studentTopMistakes").innerHTML = (report.topMistakes.length ? report.topMistakes : [{ label: "No repeated mistakes yet", hits: 0 }]).map((item) => `
     <article class="history-card">
       <div class="list-head">
-        <strong>${item.label}</strong>
-        <span>${item.hits} mentions</span>
+        <strong>${escapeHtml(item.label)}</strong>
+        <span>${escapeHtml(item.hits)} mentions</span>
       </div>
     </article>
   `).join("");
 
   document.getElementById("studentSuggestions").innerHTML = report.suggestions.map((item) => `
-    <article class="history-card"><p>${item}</p></article>
+    <article class="history-card"><p>${escapeHtml(item)}</p></article>
   `).join("");
 
   document.getElementById("studentHistory").innerHTML = report.feedbackHistory.map((item) => `
     <article class="history-card">
-      <div class="list-head">
-        <div>
-          <strong>${item.assignmentTitle}</strong>
-          <span>${item.topic || item.sectionName || item.className || ""}</span>
-        </div>
-        <strong>${item.score}%</strong>
+        <div class="list-head">
+          <div>
+            <strong>${escapeHtml(item.assignmentTitle)}</strong>
+            <span>${escapeHtml(item.topic || item.sectionName || item.className || "")}</span>
+          </div>
+        <strong>${escapeHtml(item.score)}%</strong>
       </div>
-      <p>${item.comments}</p>
+      <p>${escapeHtml(item.comments)}</p>
+      <p>${escapeHtml(formatShortDate(item.createdAt))}</p>
+      <div class="chip-row">
+        ${(item.tags?.length ? item.tags : ["General Feedback"]).map((tag) => `<span class="inline-chip chip-slate">${escapeHtml(tag)}</span>`).join("")}
+      </div>
     </article>
   `).join("") || `<article class="history-card"><p>No graded submissions yet.</p></article>`;
 }
@@ -954,7 +1103,7 @@ function populateStudentAssignmentOptions(report) {
   const previousValue = select.value;
   select.disabled = false;
   select.innerHTML = assignments.map((assignment) => `
-    <option value="${assignment.id}">${assignment.title}${assignment.topic ? ` - ${assignment.topic}` : ""}</option>
+    <option value="${escapeAttribute(assignment.id)}">${escapeHtml(assignment.title)}${assignment.topic ? ` - ${escapeHtml(assignment.topic)}` : ""}</option>
   `).join("");
 
   const hasPrevious = assignments.some((assignment) => String(assignment.id) === String(previousValue));
@@ -975,14 +1124,14 @@ function renderStudentAssignedTasks(report) {
     <article class="history-card">
       <div class="list-head">
         <div>
-          <strong>${item.title}</strong>
-          <span>${formatDueDate(item.dueDate)} | Max ${item.maxScore}${item.topic ? ` | ${item.topic}` : ""}</span>
+          <strong>${escapeHtml(item.title)}</strong>
+          <span>${escapeHtml(formatDueDate(item.dueDate))} | Max ${escapeHtml(item.maxScore)}${item.topic ? ` | ${escapeHtml(item.topic)}` : ""}</span>
         </div>
-        <span class="inline-chip ${item.reviewed ? "chip-positive" : item.submitted ? "chip-slate" : item.isOverdue ? "chip-lime" : "chip-slate"}">${item.status || "Not Submitted"}</span>
+        <span class="inline-chip ${item.reviewed ? "chip-positive" : item.submitted ? "chip-slate" : item.isOverdue ? "chip-lime" : "chip-slate"}">${escapeHtml(item.status || "Not Submitted")}</span>
       </div>
-      <p>${item.description || "No instructions added yet."}</p>
-      ${item.fileUrl ? `<p><a class="ghost-link" href="${item.fileUrl}" target="_blank" rel="noopener">Attachment: ${escapeHtml(item.fileOriginalName || "attachment")}</a></p>` : `<p class="muted-text">No file attached by faculty.</p>`}
-      ${item.latestReview ? `<p>Latest grade: ${item.latestReview.score}%</p>` : ""}
+      <p>${escapeHtml(item.description || "No instructions added yet.")}</p>
+      ${safeUrl(item.fileUrl) ? `<p><a class="ghost-link" href="${safeUrl(item.fileUrl)}" target="_blank" rel="noopener">Attachment: ${escapeHtml(item.fileOriginalName || "attachment")}</a></p>` : `<p class="muted-text">No file attached by faculty.</p>`}
+      ${item.latestReview ? `<p>Latest grade: ${escapeHtml(item.latestReview.score)}%</p>` : ""}
     </article>
   `).join("");
 }
@@ -1068,6 +1217,20 @@ async function initializeStudentPage() {
     submitStudentWork(event).catch((error) => setMessage("studentSubmissionMessage", error.message, true));
   });
 
+  document.getElementById("studentRefreshBtn")?.addEventListener("click", async () => {
+    try {
+      const report = await requestJson(`${apiBase}/api/student/report`, { authRole: "student" });
+      renderStudentReport(report);
+      setMessage("studentPasswordMessage", "");
+    } catch (error) {
+      setMessage("studentSubmissionMessage", error.message, true);
+    }
+  });
+
+  document.getElementById("studentPasswordForm")?.addEventListener("submit", (event) => {
+    changePassword("student", event);
+  });
+
   document.getElementById("studentLogoutBtn")?.addEventListener("click", () => {
     clearRoleSession("student");
     window.location.reload();
@@ -1081,17 +1244,25 @@ async function initializeStudentPage() {
 }
 
 const pathname = window.location.pathname;
+initializePasswordToggles();
+initializeThemeToggle();
 
 if (pathname.endsWith("index.html") || pathname === "/" || pathname.endsWith("/Project/")) {
   loadLandingSummary().catch(console.error);
 }
 
 if (pathname.endsWith("faculty.html")) {
-  initializeFacultyPage().catch(console.error);
+  initializeFacultyPage().catch((error) => {
+    setMessage("facultyLoginMessage", error.message, true);
+    console.error(error);
+  });
 }
 
 if (pathname.endsWith("student.html")) {
-  initializeStudentPage().catch(console.error);
+  initializeStudentPage().catch((error) => {
+    setMessage("studentLoginMessage", error.message, true);
+    console.error(error);
+  });
 }
 
 

@@ -1,64 +1,126 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Build a platform | Data Studio</title>
+  <title>FeedbackIQ | Data Studio</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="admin.css">
 </head>
+
 <body>
   <main class="studio-shell">
     <section class="studio-hero">
-      <div>
-        <div class="eyebrow">Mongo Data Control</div>
-        <h1>Manage platform records from the site</h1>
+      <div class="hero-copy">
+        <div class="eyebrow">FeedbackIQ Data Studio</div>
+        <h1>Manage live academic data with a clearer admin workspace.</h1>
         <p>
-          Create, edit, inspect, and delete `students`, `faculties`, `sections`, `assignments`, `submissions`,
-          structured `assignmentFeedback`, and `courseEvaluations` directly from this interface.
+          Review MongoDB records, inspect live collection health, edit JSON safely, and keep faculty and student data
+          aligned with the backend.
         </p>
+        <div class="hero-meta">
+          <span class="source-pill" id="adminSource">Checking source...</span>
+          <span class="status-pill" id="authStatus">Checking access...</span>
+          <span class="status-pill" id="adminModeStatus">Checking admin mode...</span>
+        </div>
       </div>
 
       <div class="hero-actions">
+        <button class="theme-toggle" id="themeToggleBtn" type="button" aria-label="Toggle theme">Moonlight</button>
         <a class="ghost-link" href="index.html">Home</a>
         <a class="ghost-link" href="faculty.html">Faculty</a>
         <a class="ghost-link" href="student.html">Student</a>
-        <span class="source-pill" id="adminSource">MongoDB</span>
       </div>
     </section>
 
-    <section class="studio-grid">
-      <article class="studio-card">
-        <h2>Overview</h2>
-        <div class="stats-grid" id="statsGrid"></div>
-      </article>
+    <section class="notice-panel" id="adminNotice"></section>
 
-      <article class="studio-card">
+    <section class="studio-card access-card" id="adminAccessCard">
+      <div class="card-head">
+        <div>
+          <h2>Admin Access</h2>
+          <p class="muted">Unlock the studio with a faculty account that has admin permission.</p>
+        </div>
+        <button id="adminLogoutBtn" type="button" class="secondary-btn">Logout</button>
+      </div>
+
+      <form id="adminLoginForm" class="access-form">
+        <input id="adminIdentifier" type="text" placeholder="faculty email, id, or name" required>
+        <input id="adminPassword" type="password" placeholder="password" required>
+        <button id="adminLoginBtn" type="submit">Unlock Studio</button>
+      </form>
+      <p class="status-line" id="adminLoginStatus"></p>
+    </section>
+
+    <section class="overview-grid" id="overviewCards"></section>
+
+    <section class="studio-grid">
+      <article class="studio-card browser-card">
         <div class="card-head">
-          <h2>Collection Browser</h2>
+          <div>
+            <h2>Collection Browser</h2>
+            <p class="muted">Switch collections, search records, and load a document into the editor.</p>
+          </div>
           <select id="collectionSelect"></select>
         </div>
+
+        <div class="toolbar-row">
+          <input id="recordSearchInput" type="search" placeholder="Search by name, email, id, course, assignment...">
+          <button id="newRecordBtn" type="button">New</button>
+        </div>
+
+        <div class="collection-meta" id="collectionMeta"></div>
         <div class="record-list" id="recordList"></div>
       </article>
 
-      <article class="studio-card">
+      <article class="studio-card detail-card">
         <div class="card-head">
-          <h2>Record Editor</h2>
+          <div>
+            <h2>Record Detail</h2>
+            <p class="muted">A quick preview of the selected record before editing.</p>
+          </div>
+          <span class="inline-pill" id="selectedRecordBadge">No record selected</span>
+        </div>
+
+        <div class="detail-preview" id="recordPreview"></div>
+
+        <div class="activity-block">
+          <div class="card-head compact">
+            <h3>Recent Activity</h3>
+            <span class="muted" id="lastUpdatedLabel">Waiting for data...</span>
+          </div>
+          <div class="activity-list" id="activityList"></div>
+        </div>
+      </article>
+
+      <article class="studio-card editor-card">
+        <div class="card-head">
+          <div>
+            <h2>Record Editor</h2>
+            <p class="muted">Create or update data as JSON and save it back to the backend.</p>
+          </div>
           <div class="editor-actions">
-            <button id="newRecordBtn" type="button">New</button>
+            <button id="formatRecordBtn" type="button" class="secondary-btn">Format</button>
             <button id="saveRecordBtn" type="button">Save</button>
             <button id="deleteRecordBtn" type="button" class="danger-btn">Delete</button>
           </div>
         </div>
-        <p class="muted">Edit JSON directly. This works for create and update operations.</p>
+
         <textarea id="recordEditor" class="editor-area" spellcheck="false"></textarea>
         <p class="status-line" id="editorStatus"></p>
       </article>
 
-      <article class="studio-card">
-        <h2>Top Mistake Tags</h2>
+      <article class="studio-card insights-card">
+        <div class="card-head">
+          <div>
+            <h2>Top Mistake Tags</h2>
+            <p class="muted">Pulled from real feedback entries stored in the backend.</p>
+          </div>
+          <span class="inline-pill" id="recordCountBadge">0 records</span>
+        </div>
         <div class="category-list" id="categoryList"></div>
       </article>
     </section>
@@ -66,4 +128,5 @@
 
   <script src="admin.js"></script>
 </body>
+
 </html>

@@ -7,6 +7,12 @@ const crypto = require("crypto");
 const bcrypt = require("bcryptjs");
 const { ObjectId } = require("mongodb");
 const fsp = require("fs/promises");
+const { config } = require("./lib/config");
+const { createLogger } = require("./lib/logger");
+const { createRequestLogger } = require("./middleware/requestLogging");
+const { createRateLimiter, keyByIp, keyByPrincipal } = require("./middleware/rateLimit");
+const { validateRequest } = require("./middleware/validate");
+const schemas = require("./validation/schemas");
 const { getDb, DB_NAME } = require("./models/db");
 
 const userModel = require("./models/userModel"); // legacy fallback
@@ -21,12 +27,97 @@ const courseEvaluationModel = require("./models/courseEvaluationModel");
 const evaluationEntryModel = require("./models/evaluationEntryModel");
 
 const app = express();
-const PORT = Number(process.env.PORT) || 3000;
-const PASSWORD_ROUNDS = 10;
+const logger = createLogger({
+  service: config.serviceName,
+  env: config.nodeEnv,
+  level: config.logLevel
+});
+const PORT = config.port;
+const PASSWORD_ROUNDS = config.passwordRounds;
+const REQUEST_TIMEOUT_MS = config.requestTimeoutMs;
+const DATASET_CACHE_TTL_MS = config.datasetCacheTtlMs;
+const apiIpLimiter = createRateLimiter({
+  windowMs: config.rateLimitWindowMs,
+  max: config.rateLimitMax,
+  keyGenerator: keyByIp,
+  keyPrefix: "ip",
+  message: "Too many requests from this IP. Please try again shortly."
+});
+const authIpLimiter = createRateLimiter({
+  windowMs: config.authRateLimitWindowMs,
+  max: config.authRateLimitMax,
+  keyGenerator: keyByIp,
+  keyPrefix: "auth-ip",
+  message: "Too many authentication attempts from this IP. Please wait and retry."
+});
+const principalLimiter = createRateLimiter({
+  windowMs: config.principalRateLimitWindowMs,
+  max: config.principalRateLimitMax,
+  keyGenerator: keyByPrincipal,
+  keyPrefix: "principal",
+  message: "Too many requests for this user or API key. Please try again shortly."
+});
 
+app.disable("x-powered-by");
+app.set("trust proxy", config.trustProxy);
 app.use(cors());
 app.use(express.json({ limit: "10mb" }));
-app.use(express.static(__dirname));
+app.use(express.urlencoded({ extended: true, limit: "10mb" }));
+app.use((req, res, next) => {
+  const startedAt = Date.now();
+  const requestId = crypto.randomUUID();
+
+  req.requestId = requestId;
+  req.requestStartedAt = startedAt;
+
+  res.setHeader("X-Request-Id", requestId);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+  res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  res.setHeader("Content-Security-Policy", [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com",
+    "img-src 'self' data: blob:",
+    "connect-src 'self'",
+    "frame-ancestors 'self'",
+    "base-uri 'self'",
+    "form-action 'self'"
+  ].join("; "));
+  res.setHeader("Server-Timing", `app;desc="started-${startedAt}"`);
+
+  next();
+});
+app.use(createRequestLogger(logger));
+app.use((req, res, next) => {
+  req.setTimeout(REQUEST_TIMEOUT_MS);
+  res.setTimeout(REQUEST_TIMEOUT_MS, () => {
+    if (!res.headersSent) {
+      return sendFailure(res, "Request timed out.", 408, { requestId: req.requestId || "" });
+    }
+    res.end();
+  });
+  next();
+});
+app.use("/api", apiIpLimiter);
+app.use(express.static(__dirname, {
+  etag: true,
+  lastModified: true,
+  maxAge: "1h",
+  setHeaders(res, filePath) {
+    if (filePath.endsWith(".html")) {
+      res.setHeader("Cache-Control", "no-store");
+      return;
+    }
+
+    if (/\.(css|js|png|jpg|jpeg|gif|svg|webp|ico|woff2?)$/i.test(filePath)) {
+      res.setHeader("Cache-Control", "public, max-age=3600, must-revalidate");
+    }
+  }
+}));
 
 const DEFAULT_TAGS = [
   "Logic Error",
@@ -46,6 +137,17 @@ const criticalWords = ["poor", "incorrect", "error", "bug", "fail", "broken", "c
 const AUTH_SECRET = process.env.AUTH_SECRET || process.env.JWT_SECRET || "dev-secret-change-me";
 const TOKEN_TTL_SECONDS = Number(process.env.TOKEN_TTL_SECONDS) || 60 * 60 * 12;
 const ENABLE_ADMIN = String(process.env.ENABLE_ADMIN || "").toLowerCase() === "true";
+const ADMIN_EMAIL_ALLOWLIST = String(process.env.ADMIN_EMAILS || "")
+  .split(",")
+  .map((entry) => entry.trim().toLowerCase())
+  .filter(Boolean);
+
+const datasetCache = {
+  value: null,
+  expiresAt: 0,
+  pending: null,
+  refreshedAt: 0
+};
 
 function sendSuccess(res, data = {}, status = 200) {
   return res.status(status).json({ success: true, data });
@@ -55,6 +157,13 @@ function sendFailure(res, message, status = 400, data = undefined) {
   const payload = { success: false, message: String(message || "Request failed.") };
   if (data !== undefined) payload.data = data;
   return res.status(status).json(payload);
+}
+
+function invalidateDatasetCache() {
+  datasetCache.value = null;
+  datasetCache.expiresAt = 0;
+  datasetCache.pending = null;
+  datasetCache.refreshedAt = 0;
 }
 
 const allowedCollections = {
@@ -267,6 +376,25 @@ function sanitizeUser(user) {
   };
 }
 
+function canAccessAdmin(user) {
+  if (!ENABLE_ADMIN) return false;
+  if (!user || String(user.role || "").toLowerCase() !== "faculty") return false;
+  if (!ADMIN_EMAIL_ALLOWLIST.length) return true;
+  return ADMIN_EMAIL_ALLOWLIST.includes(String(user.email || "").trim().toLowerCase());
+}
+
+function sanitizeAdminRecord(collectionName, record = {}) {
+  if (!record || typeof record !== "object") return record;
+  const sanitized = { ...record };
+
+  if (["faculties", "students", "users"].includes(collectionName)) {
+    delete sanitized.password;
+    sanitized.hasPassword = Boolean(record.password);
+  }
+
+  return sanitized;
+}
+
 function base64UrlEncode(value) {
   const buffer = Buffer.isBuffer(value) ? value : Buffer.from(String(value));
   return buffer.toString("base64").replace(/=/g, "").replace(/\+/g, "-").replace(/\//g, "_");
@@ -323,7 +451,21 @@ function requireAuth(expectedRole) {
     if (!payload) return sendFailure(res, "Authentication required.", 401);
     if (expectedRole && payload.role !== expectedRole) return sendFailure(res, "Forbidden.", 403);
     req.auth = payload;
-    next();
+    principalLimiter(req, res, next);
+  };
+}
+
+function requireAdminAccess() {
+  return (req, res, next) => {
+    if (!ENABLE_ADMIN) return sendFailure(res, "Admin API disabled.", 403);
+
+    const token = bearerToken(req);
+    const payload = token ? verifyToken(token) : null;
+    if (!payload || payload.role !== "faculty") return sendFailure(res, "Authentication required.", 401);
+    if (payload.admin !== true) return sendFailure(res, "Admin access is restricted for this faculty account.", 403);
+
+    req.auth = payload;
+    principalLimiter(req, res, next);
   };
 }
 
@@ -362,6 +504,9 @@ async function preprocessAdminDocument(collectionName, document) {
   const payload = { ...document };
   if (payload.email) payload.email = String(payload.email).trim().toLowerCase();
   if (payload.password) payload.password = await hashIfNeeded(payload.password);
+  if (!String(payload.password || "").trim()) delete payload.password;
+  if (collectionName === "students") payload.role = "student";
+  if (collectionName === "faculties") payload.role = "faculty";
   if (payload.role) payload.role = String(payload.role).toLowerCase();
   return payload;
 }
@@ -369,6 +514,65 @@ async function preprocessAdminDocument(collectionName, document) {
 async function collectionExists(db, name) {
   const cursor = db.listCollections({ name }, { nameOnly: true });
   return Boolean(await cursor.next());
+}
+
+async function existingCollections(db, names = []) {
+  const checks = await Promise.all(names.map((name) => collectionExists(db, name)));
+  return names.filter((_name, index) => checks[index]);
+}
+
+function buildIdentifierSet(...values) {
+  return [...new Set(
+    values
+      .flat()
+      .map((value) => String(value || "").trim())
+      .filter(Boolean)
+  )];
+}
+
+function buildFieldOr(fieldNames = [], identifiers = []) {
+  const ids = buildIdentifierSet(identifiers);
+  if (!ids.length) return [];
+
+  return fieldNames.flatMap((field) => ids.map((value) => ({ [field]: value })));
+}
+
+async function findRoleAccountRecord(db, role, identifier) {
+  const cleanId = String(identifier || "").trim();
+  if (!cleanId) return null;
+
+  const objectId = parseMongoId(cleanId);
+  const accountFields = role === "student"
+    ? ["id", "studentId", "userId"]
+    : ["id", "facultyId", "userId"];
+
+  const roleCollection = role === "student" ? "students" : "faculties";
+  if (await collectionExists(db, roleCollection)) {
+    const doc = await db.collection(roleCollection).findOne({
+      $or: [
+        ...(objectId ? [{ _id: objectId }] : []),
+        ...buildFieldOr(accountFields, [cleanId])
+      ]
+    });
+    if (doc) return { collectionName: roleCollection, doc };
+  }
+
+  if (await collectionExists(db, "users")) {
+    const doc = await db.collection("users").findOne({
+      role: { $in: [role, role[0].toUpperCase() + role.slice(1)] },
+      $or: [
+        ...(objectId ? [{ _id: objectId }] : []),
+        ...buildFieldOr(accountFields, [cleanId])
+      ]
+    });
+    if (doc) return { collectionName: "users", doc };
+  }
+
+  return null;
+}
+
+async function feedbackCollections(db) {
+  return existingCollections(db, ["assignmentFeedback", "feedback"]);
 }
 
 function deriveAssignmentsFromSections(sectionDocs = []) {
@@ -427,7 +631,17 @@ function mergeAssignmentsForSection(sectionDocs = [], assignmentDocs = [], secti
   return [...merged.values()];
 }
 
-async function loadDataset() {
+async function loadDataset(options = {}) {
+  const forceRefresh = Boolean(options.forceRefresh);
+  if (!forceRefresh && datasetCache.value && datasetCache.expiresAt > Date.now()) {
+    return datasetCache.value;
+  }
+
+  if (!forceRefresh && datasetCache.pending) {
+    return datasetCache.pending;
+  }
+
+  datasetCache.pending = (async () => {
   const db = await getDb();
 
   const [sectionDocs, assignmentDocs, submissionDocs] = await Promise.all([
@@ -494,12 +708,10 @@ async function loadDataset() {
     return normalized;
   });
 
-  let feedbackDocs = [];
-  if (await collectionExists(db, "assignmentFeedback")) {
-    feedbackDocs = await assignmentFeedbackModel.findAll();
-  } else if (await collectionExists(db, "feedback")) {
-    feedbackDocs = await legacyFeedbackModel.findAll();
-  }
+  const feedbackSources = await feedbackCollections(db);
+  const feedbackDocs = (
+    await Promise.all(feedbackSources.map((name) => db.collection(name).find({}).toArray()))
+  ).flat();
 
   const feedback = feedbackDocs.map((doc) => normalizeFeedback({
     ...doc,
@@ -513,16 +725,28 @@ async function loadDataset() {
     (await collectionExists(db, "evaluationEntries")) ? evaluationEntryModel.findAll() : []
   ]);
 
-  return {
-    source: "mongo",
-    users,
-    sections,
-    assignments,
-    submissions,
-    feedback,
-    courseEvaluations: courseEvaluationDocs,
-    evaluationEntries: evaluationEntryDocs
-  };
+    const snapshot = {
+      source: "mongo",
+      users,
+      sections,
+      assignments,
+      submissions,
+      feedback,
+      courseEvaluations: courseEvaluationDocs,
+      evaluationEntries: evaluationEntryDocs
+    };
+
+    datasetCache.value = snapshot;
+    datasetCache.expiresAt = Date.now() + DATASET_CACHE_TTL_MS;
+    datasetCache.refreshedAt = Date.now();
+    return snapshot;
+  })();
+
+  try {
+    return await datasetCache.pending;
+  } finally {
+    datasetCache.pending = null;
+  }
 }
 
 function buildAdminOverview(dataset) {
@@ -544,7 +768,76 @@ function buildAdminOverview(dataset) {
     evaluationEntries: dataset.evaluationEntries?.length || 0
   };
 
-  return { source: dataset.source, counts, topCategories };
+  const totalRecords = Object.values(counts).reduce((sum, value) => sum + Number(value || 0), 0);
+  const collectionCards = [
+    ["faculties", "Faculty", "Faculty account records"],
+    ["students", "Students", "Student account records"],
+    ["sections", "Sections", "Teaching sections and courses"],
+    ["assignments", "Assignments", "Assigned work published by faculty"],
+    ["submissions", "Submissions", "Student submissions collected"],
+    ["assignmentFeedback", "Feedback", "Structured grading entries"],
+    ["courseEvaluations", "Evaluations", "Course evaluation forms"],
+    ["evaluationEntries", "Ratings", "Evaluation responses"]
+  ].map(([key, label, description]) => ({
+    key,
+    label,
+    description,
+    value: counts[key] || 0,
+    status: counts[key] ? "live" : "empty"
+  }));
+
+  const latestTimestamps = [
+    ...dataset.assignments.map((item) => item.updatedAt || item.createdAt),
+    ...dataset.submissions.map((item) => item.updatedAt || item.submittedAt || item.createdAt),
+    ...dataset.feedback.map((item) => item.updatedAt || item.createdAt),
+    ...(dataset.courseEvaluations || []).map((item) => item.updatedAt || item.createdAt),
+    ...(dataset.evaluationEntries || []).map((item) => item.updatedAt || item.createdAt)
+  ].filter(Boolean);
+
+  const lastUpdated = latestTimestamps.length
+    ? latestTimestamps.sort((a, b) => new Date(b) - new Date(a))[0]
+    : null;
+
+  const recentActivity = [
+    ...dataset.assignments.map((item) => ({
+      type: "assignment",
+      title: item.title || "Assignment",
+      meta: item.sectionName || item.className || item.topic || "Assignment created",
+      timestamp: item.updatedAt || item.createdAt
+    })),
+    ...dataset.submissions.map((item) => ({
+      type: "submission",
+      title: item.assignmentTitle || "Submission",
+      meta: item.sectionName || item.className || item.studentId || "Submission received",
+      timestamp: item.updatedAt || item.submittedAt || item.createdAt
+    })),
+    ...dataset.feedback.map((item) => ({
+      type: "feedback",
+      title: item.assignmentTitle || "Feedback",
+      meta: `${item.score}% scored`,
+      timestamp: item.updatedAt || item.createdAt
+    }))
+  ]
+    .filter((item) => item.timestamp)
+    .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+    .slice(0, 10)
+    .map((item) => ({
+      ...item,
+      time: formatActivityTime(item.timestamp)
+    }));
+
+  const emptyCollections = collectionCards.filter((item) => item.value === 0).map((item) => item.key);
+
+  return {
+    source: dataset.source,
+    counts,
+    totalRecords,
+    collectionCards,
+    topCategories,
+    recentActivity,
+    lastUpdated,
+    emptyCollections
+  };
 }
 
 function buildStudentReport(dataset, studentId) {
@@ -664,6 +957,17 @@ async function feedbackCollectionName(db) {
   return "assignmentFeedback";
 }
 
+async function loadFeedbackDocuments(db, filter = {}, options = {}) {
+  const collections = await feedbackCollections(db);
+  if (!collections.length) return [];
+
+  const docs = (
+    await Promise.all(collections.map((name) => db.collection(name).find(filter, options).toArray()))
+  ).flat();
+
+  return docs.sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
+}
+
 async function findStudentAccount(db, studentId) {
   const studentObjectId = parseMongoId(studentId);
   const candidates = [
@@ -691,6 +995,26 @@ async function findStudentAccount(db, studentId) {
   return candidates[0] || null;
 }
 
+function studentIdentifierAliases(studentDoc = {}, normalizedStudent = {}) {
+  return buildIdentifierSet(
+    normalizedStudent.id,
+    studentDoc?._id,
+    studentDoc?.id,
+    studentDoc?.studentId,
+    studentDoc?.userId
+  );
+}
+
+function sectionIdentifierAliases(sectionDoc = {}, fallback = "") {
+  return buildIdentifierSet(
+    fallback,
+    sectionDoc?._id,
+    sectionDoc?.id,
+    sectionDoc?.sectionId,
+    sectionDoc?.classId
+  );
+}
+
 async function buildStudentReportAggregated(studentId) {
   const db = await getDb();
   const studentDoc = await findStudentAccount(db, String(studentId || "").trim());
@@ -698,30 +1022,19 @@ async function buildStudentReportAggregated(studentId) {
 
   const student = normalizeUser({ ...studentDoc, role: "student" });
   const sectionId = String(studentDoc.sectionId || studentDoc.classId || student.classId || "").trim();
-  const feedbackCollection = await feedbackCollectionName(db);
-
-  const [sectionDoc, assignmentDocs, submissionDocs, feedbackDocs, topTags, sectionAverageAgg] = await Promise.all([
+  const [sectionDoc] = await Promise.all([
     sectionId && (await collectionExists(db, "sections"))
       ? db.collection("sections").findOne({ $or: [{ _id: parseMongoId(sectionId) }, { id: sectionId }, { sectionId }] })
-      : null,
-    db.collection("assignments").find({ $or: [{ sectionId }, { classId: sectionId }] }).toArray(),
-    db.collection("submissions").find({ studentId: student.id }).sort({ submittedAt: -1 }).limit(200).toArray(),
-    db.collection(feedbackCollection).find({ studentId: student.id }).sort({ createdAt: 1 }).limit(500).toArray(),
-    db.collection(feedbackCollection).aggregate([
-      { $match: { studentId: student.id } },
-      { $project: { tags: { $ifNull: ["$mistakeTags", "$tags"] } } },
-      { $unwind: "$tags" },
-      { $group: { _id: "$tags", hits: { $sum: 1 } } },
-      { $sort: { hits: -1 } },
-      { $limit: 5 },
-      { $project: { _id: 0, label: "$_id", hits: 1 } }
-    ]).toArray(),
-    sectionId
-      ? db.collection(feedbackCollection).aggregate([
-        { $match: { $or: [{ sectionId }, { classId: sectionId }] } },
-        { $group: { _id: null, averageScore: { $avg: "$score" } } }
-      ]).toArray()
-      : []
+      : null
+  ]);
+
+  const studentIds = studentIdentifierAliases(studentDoc, student);
+  const sectionIds = sectionIdentifierAliases(sectionDoc, sectionId);
+
+  const [assignmentDocs, submissionDocs, feedbackDocs] = await Promise.all([
+    db.collection("assignments").find(sectionIds.length ? { $or: buildFieldOr(["sectionId", "classId"], sectionIds) } : {}).toArray(),
+    db.collection("submissions").find(studentIds.length ? { $or: buildFieldOr(["studentId"], studentIds) } : {}).sort({ submittedAt: -1 }).limit(200).toArray(),
+    loadFeedbackDocuments(db, studentIds.length ? { $or: buildFieldOr(["studentId"], studentIds) } : {})
   ]);
 
   const assignments = mergeAssignmentsForSection(sectionDoc ? [sectionDoc] : [], assignmentDocs, sectionId);
@@ -741,7 +1054,10 @@ async function buildStudentReportAggregated(studentId) {
 
   const latestFeedback = feedbackEntries.length ? feedbackEntries[feedbackEntries.length - 1] : null;
   const averageScore = computeAverage(feedbackEntries, 0);
-  const classAverageScore = Math.round(((sectionAverageAgg[0]?.averageScore ?? 0) || 0) * 10) / 10;
+  const sectionFeedbackEntries = sectionIds.length
+    ? (await loadFeedbackDocuments(db, { $or: buildFieldOr(["sectionId", "classId"], sectionIds) })).map((doc) => normalizeFeedback(doc))
+    : [];
+  const classAverageScore = Math.round(computeAverage(sectionFeedbackEntries, 0) * 10) / 10;
 
   const scoreHistory = feedbackEntries.map((entry) => ({
     assignmentId: entry.assignmentId,
@@ -757,7 +1073,7 @@ async function buildStudentReportAggregated(studentId) {
     else improvements.push(...entry.tags);
   });
 
-  const topMistakes = topTags.map((item, index) => ({
+  const topMistakes = summarizeTopTags(feedbackEntries).slice(0, 5).map((item, index) => ({
     ...item,
     score: Math.min(100, 22 + item.hits * 14 + index * 2)
   }));
@@ -947,7 +1263,9 @@ function buildFacultyDashboard(dataset, facultyId, classId) {
       topic: asg.topic,
       description: asg.description || "",
       dueDate: asg.dueDate || "",
-      maxScore: asg.maxScore || 100
+      maxScore: asg.maxScore || 100,
+      fileUrl: asg.fileUrl || "",
+      fileOriginalName: asg.fileOriginalName || ""
     })),
     summaryCards: [
       { title: "Pending Reviews", value: String(pendingSubmissions.length), note: "Submissions awaiting grading", icon: "PR", toneClass: "tone-warn" },
@@ -1000,7 +1318,6 @@ function buildFacultyDashboard(dataset, facultyId, classId) {
 
 async function buildClassInsightsAggregated(sectionId, assignmentId = "") {
   const db = await getDb();
-  const feedbackCollection = await feedbackCollectionName(db);
   const cleanSectionId = String(sectionId || "").trim();
   const cleanAssignmentId = String(assignmentId || "").trim();
 
@@ -1013,65 +1330,61 @@ async function buildClassInsightsAggregated(sectionId, assignmentId = "") {
   const sectionDoc = (await collectionExists(db, "sections"))
     ? await db.collection("sections").findOne({ $or: [{ _id: parseMongoId(cleanSectionId) }, { id: cleanSectionId }, { sectionId: cleanSectionId }] })
     : null;
+  const sectionIds = sectionIdentifierAliases(sectionDoc, cleanSectionId);
+  const sectionFeedback = (await loadFeedbackDocuments(
+    db,
+    sectionIds.length ? { $or: buildFieldOr(["sectionId", "classId"], sectionIds) } : {}
+  )).map((doc) => normalizeFeedback(doc));
 
-  const matchSection = { $or: [{ sectionId: cleanSectionId }, { classId: cleanSectionId }] };
-  const match = cleanAssignmentId
-    ? { $and: [matchSection, { assignmentId: cleanAssignmentId }] }
-    : matchSection;
+  const filteredFeedback = cleanAssignmentId
+    ? sectionFeedback.filter((entry) => String(entry.assignmentId) === cleanAssignmentId)
+    : sectionFeedback;
 
-  const [scoreBuckets, commonMistakes, heatmapPairs, atRiskAgg] = await Promise.all([
-    db.collection(feedbackCollection).aggregate([
-      { $match: match },
-      { $project: { score: { $ifNull: ["$score", 0] } } },
-      { $project: { bucketStart: { $multiply: [{ $floor: { $divide: ["$score", 10] } }, 10] } } },
-      { $group: { _id: "$bucketStart", count: { $sum: 1 } } },
-      { $sort: { _id: 1 } },
-      { $project: { _id: 0, range: { $concat: [{ $toString: "$_id" }, "-",
-        { $toString: { $add: ["$_id", 9] } }] }, count: 1 } }
-    ]).toArray(),
-    db.collection(feedbackCollection).aggregate([
-      { $match: match },
-      { $project: { tags: { $ifNull: ["$mistakeTags", "$tags"] } } },
-      { $unwind: "$tags" },
-      { $group: { _id: "$tags", hits: { $sum: 1 } } },
-      { $sort: { hits: -1 } },
-      { $limit: 12 },
-      { $project: { _id: 0, label: "$_id", hits: 1 } }
-    ]).toArray(),
-    db.collection(feedbackCollection).aggregate([
-      { $match: matchSection },
-      { $project: { studentId: 1, tags: { $ifNull: ["$mistakeTags", "$tags"] } } },
-      { $unwind: "$tags" },
-      { $group: { _id: { studentId: "$studentId", tag: "$tags" }, hits: { $sum: 1 } } },
-      { $project: { _id: 0, studentId: "$_id.studentId", tag: "$_id.tag", hits: 1 } },
-      { $sort: { hits: -1 } },
-      { $limit: 500 }
-    ]).toArray(),
-    db.collection(feedbackCollection).aggregate([
-      { $match: matchSection },
-      { $sort: { createdAt: -1 } },
-      { $group: { _id: "$studentId", scores: { $push: "$score" }, avg: { $avg: "$score" }, count: { $sum: 1 } } },
-      { $project: { scores: { $slice: ["$scores", 3] }, avg: 1, count: 1 } },
-      {
-        $project: {
-          avg: 1,
-          count: 1,
-          last3: "$scores",
-          atRisk: {
-            $and: [
-              { $eq: [{ $size: "$scores" }, 3] },
-              { $lt: [{ $arrayElemAt: ["$scores", 0] }, { $arrayElemAt: ["$scores", 1] }] },
-              { $lt: [{ $arrayElemAt: ["$scores", 1] }, { $arrayElemAt: ["$scores", 2] }] }
-            ]
-          }
-        }
-      },
-      { $match: { atRisk: true } },
-      { $sort: { avg: 1 } },
-      { $limit: 20 },
-      { $project: { _id: 0, studentId: "$_id", averageScore: { $round: ["$avg", 1] }, last3: "$last3", gradedCount: "$count" } }
-    ]).toArray()
-  ]);
+  const bucketMap = new Map();
+  filteredFeedback.forEach((entry) => {
+    const score = Number(entry.score || 0);
+    const bucketStart = Math.max(0, Math.min(100, Math.floor(score / 10) * 10));
+    const label = `${bucketStart}-${Math.min(100, bucketStart + 9)}`;
+    bucketMap.set(label, (bucketMap.get(label) || 0) + 1);
+  });
+
+  const scoreBuckets = [...bucketMap.entries()].map(([range, count]) => ({ range, count }));
+  const commonMistakes = summarizeTopTags(filteredFeedback).slice(0, 12).map(({ label, hits }) => ({ label, hits }));
+
+  const heatPairMap = new Map();
+  sectionFeedback.forEach((entry) => {
+    (entry.tags || []).forEach((tag) => {
+      const key = `${entry.studentId}::${tag}`;
+      const current = heatPairMap.get(key) || { studentId: entry.studentId, tag, hits: 0 };
+      current.hits += 1;
+      heatPairMap.set(key, current);
+    });
+  });
+  const heatmapPairs = [...heatPairMap.values()].sort((a, b) => b.hits - a.hits).slice(0, 500);
+
+  const scoreByStudent = new Map();
+  sectionFeedback
+    .slice()
+    .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+    .forEach((entry) => {
+      const current = scoreByStudent.get(entry.studentId) || [];
+      current.push(Number(entry.score || 0));
+      scoreByStudent.set(entry.studentId, current);
+    });
+
+  const atRiskAgg = [...scoreByStudent.entries()]
+    .map(([studentId, scores]) => {
+      const last3 = scores.slice(0, 3);
+      return {
+        studentId,
+        averageScore: Math.round(computeAverage(scores.map((score) => ({ score })), 0) * 10) / 10,
+        last3,
+        gradedCount: scores.length
+      };
+    })
+    .filter((item) => item.last3.length === 3 && item.last3[0] < item.last3[1] && item.last3[1] < item.last3[2])
+    .sort((a, b) => a.averageScore - b.averageScore)
+    .slice(0, 20);
 
   return {
     source: "mongo",
@@ -1118,7 +1431,7 @@ async function passwordMatches(user, password) {
   return bcrypt.compare(String(password), current);
 }
 
-app.get("/api/metadata/tags", (_req, res) => {
+app.get("/api/metadata/tags", validateRequest(schemas.metadataTags), (_req, res) => {
   (async () => {
     const sectionId = String(_req.query.sectionId || _req.query.classId || "").trim();
     if (sectionId) {
@@ -1139,11 +1452,39 @@ app.get("/api/platform/summary", async (_req, res) => {
   sendSuccess(res, { source: dataset.source, counts: overview.counts });
 });
 
-app.get("/api/auth/accounts", async (req, res) => {
+app.get("/api/admin/status", async (req, res) => {
+  const token = bearerToken(req);
+  const auth = token ? verifyToken(token) : null;
+  const adminAccess = Boolean(auth && auth.role === "faculty" && auth.admin === true);
+
+  const dataset = await loadDataset();
+  const overview = buildAdminOverview(dataset);
+
+  sendSuccess(res, {
+    enabled: ENABLE_ADMIN,
+    authenticated: Boolean(auth && auth.role === "faculty"),
+    adminAccess,
+    source: dataset.source,
+    counts: overview.counts,
+    totalRecords: overview.totalRecords,
+    emptyCollections: overview.emptyCollections,
+    lastUpdated: overview.lastUpdated,
+    adminAllowlistEnabled: Boolean(ADMIN_EMAIL_ALLOWLIST.length)
+  });
+});
+
+app.get("/api/auth/accounts", authIpLimiter, validateRequest(schemas.authAccounts), async (req, res) => {
   const role = req.query.role === "student" ? "student" : "faculty";
   const dataset = await loadDataset();
   const accounts = dataset.users.filter((user) => user.role === role);
-  sendSuccess(res, { source: dataset.source, role, accounts: accounts.map(sanitizeUser) });
+  sendSuccess(res, {
+    source: dataset.source,
+    role,
+    accounts: accounts.map((user) => ({
+      ...sanitizeUser(user),
+      hasPassword: Boolean(user.password)
+    }))
+  });
 });
 
 app.get("/api/debug/login-hints", async (req, res) => {
@@ -1172,7 +1513,7 @@ app.get("/api/debug/login-hints", async (req, res) => {
   });
 });
 
-app.post("/api/auth/login", async (req, res) => {
+app.post("/api/auth/login", authIpLimiter, validateRequest(schemas.authLogin), async (req, res) => {
   const { role, identifier, password } = req.body || {};
   if (!role || !identifier) {
     return sendFailure(res, "Role and identifier are required.", 400);
@@ -1182,19 +1523,29 @@ app.post("/api/auth/login", async (req, res) => {
   const value = String(identifier).trim().toLowerCase();
   const candidates = dataset.users.filter((user) => user.role === String(role).toLowerCase());
 
-  const user = candidates.find((item) => {
+  const matchingCandidates = candidates.filter((item) => {
     return [item.id, item.email, item.name]
       .filter(Boolean)
       .map((entry) => String(entry).trim().toLowerCase())
       .includes(value);
   });
 
-  if (!user || !(await passwordMatches(user, password))) return sendFailure(res, "Invalid login details.", 401);
+  let user = null;
+  for (const candidate of matchingCandidates) {
+    if (await passwordMatches(candidate, password)) {
+      user = candidate;
+      break;
+    }
+  }
+
+  if (!user) return sendFailure(res, "Invalid login details.", 401);
 
   const now = Math.floor(Date.now() / 1000);
+  const admin = canAccessAdmin(user);
   const token = signToken({
     sub: user.id,
     role: user.role,
+    admin,
     iat: now,
     exp: now + TOKEN_TTL_SECONDS
   });
@@ -1202,12 +1553,37 @@ app.post("/api/auth/login", async (req, res) => {
   sendSuccess(res, {
     source: dataset.source,
     user: sanitizeUser(user),
+    admin,
     token,
     nextPage: user.role === "student" ? "student.html" : "faculty.html"
   });
 });
 
-app.get("/api/sections", requireAuth("faculty"), async (req, res) => {
+app.post("/api/auth/change-password", requireAuth(), validateRequest(schemas.changePassword), async (req, res) => {
+  const { currentPassword, newPassword } = req.body || {};
+  const nextPassword = String(newPassword || "");
+  if (nextPassword.trim().length < 8) {
+    return sendFailure(res, "New password must be at least 8 characters long.", 400);
+  }
+
+  const db = await getDb();
+  const account = await findRoleAccountRecord(db, String(req.auth.role), String(req.auth.sub));
+  if (!account?.doc) return sendFailure(res, "Account not found.", 404);
+  if (!(await passwordMatches(account.doc, currentPassword))) {
+    return sendFailure(res, "Current password is incorrect.", 401);
+  }
+
+  const collection = db.collection(account.collectionName);
+  await collection.updateOne(
+    { _id: account.doc._id },
+    { $set: { password: await hashIfNeeded(nextPassword), updatedAt: new Date().toISOString() } }
+  );
+  invalidateDatasetCache();
+
+  sendSuccess(res, { message: "Password updated successfully." });
+});
+
+app.get("/api/sections", requireAuth("faculty"), validateRequest(schemas.sectionList), async (req, res) => {
   const db = await getDb();
   const facultyId = String(req.auth.sub);
   const facultyObjectId = parseMongoId(facultyId);
@@ -1230,7 +1606,7 @@ app.get("/api/sections", requireAuth("faculty"), async (req, res) => {
   });
 });
 
-app.post("/api/sections", requireAuth("faculty"), async (req, res) => {
+app.post("/api/sections", requireAuth("faculty"), validateRequest(schemas.sectionCreate), async (req, res) => {
   const { name, course, mistakeTags } = req.body || {};
   if (!String(name || "").trim()) return sendFailure(res, "Section name is required.", 400);
 
@@ -1243,28 +1619,31 @@ app.post("/api/sections", requireAuth("faculty"), async (req, res) => {
   };
 
   const record = await sectionModel.create(payload);
+  invalidateDatasetCache();
   sendSuccess(res, { section: record }, 201);
 });
 
-app.get("/api/sections/:id", requireAuth("faculty"), async (req, res) => {
+app.get("/api/sections/:id", requireAuth("faculty"), validateRequest(schemas.idParam), async (req, res) => {
   const record = await sectionModel.findById(req.params.id);
   if (!record) return sendFailure(res, "Section not found.", 404);
   sendSuccess(res, { section: record });
 });
 
-app.put("/api/sections/:id", requireAuth("faculty"), async (req, res) => {
+app.put("/api/sections/:id", requireAuth("faculty"), validateRequest(schemas.sectionUpdate), async (req, res) => {
   const payload = { ...req.body };
   delete payload._id;
   const record = await sectionModel.update(req.params.id, payload);
+  invalidateDatasetCache();
   sendSuccess(res, { section: record });
 });
 
-app.delete("/api/sections/:id", requireAuth("faculty"), async (req, res) => {
+app.delete("/api/sections/:id", requireAuth("faculty"), validateRequest(schemas.idParam), async (req, res) => {
   await sectionModel.remove(req.params.id);
+  invalidateDatasetCache();
   sendSuccess(res, { ok: true });
 });
 
-app.get("/api/assignments", requireAuth(), async (req, res) => {
+app.get("/api/assignments", requireAuth(), validateRequest(schemas.assignmentList), async (req, res) => {
   const auth = req.auth;
 
   const sectionId = String(req.query.sectionId || req.query.classId || "").trim();
@@ -1314,7 +1693,7 @@ app.get("/api/assignments", requireAuth(), async (req, res) => {
   sendSuccess(res, { assignments: docs.map(normalizeAssignment) });
 });
 
-app.post("/api/assignments", requireAuth("faculty"), async (req, res) => {
+app.post("/api/assignments", requireAuth("faculty"), validateRequest(schemas.assignmentCreate), async (req, res) => {
   const { title, description, dueDate, maxScore, sectionId, topic, fileName, fileDataBase64, fileMimeType } = req.body || {};
   if (!String(title || "").trim()) return sendFailure(res, "Assignment title is required.", 400);
   if (!String(sectionId || "").trim()) return sendFailure(res, "sectionId is required.", 400);
@@ -1383,22 +1762,25 @@ app.post("/api/assignments", requireAuth("faculty"), async (req, res) => {
     }
   );
 
+  invalidateDatasetCache();
   sendSuccess(res, { assignment: record }, 201);
 });
 
-app.put("/api/assignments/:id", requireAuth("faculty"), async (req, res) => {
+app.put("/api/assignments/:id", requireAuth("faculty"), validateRequest(schemas.assignmentUpdate), async (req, res) => {
   const payload = { ...req.body };
   delete payload._id;
   const record = await assignmentModel.update(req.params.id, payload);
+  invalidateDatasetCache();
   sendSuccess(res, { assignment: record });
 });
 
-app.delete("/api/assignments/:id", requireAuth("faculty"), async (req, res) => {
+app.delete("/api/assignments/:id", requireAuth("faculty"), validateRequest(schemas.idParam), async (req, res) => {
   await assignmentModel.remove(req.params.id);
+  invalidateDatasetCache();
   sendSuccess(res, { ok: true });
 });
 
-app.get("/api/submissions", requireAuth(), async (req, res) => {
+app.get("/api/submissions", requireAuth(), validateRequest(schemas.submissionList), async (req, res) => {
   const auth = req.auth;
   const db = await getDb();
 
@@ -1430,7 +1812,7 @@ app.get("/api/submissions", requireAuth(), async (req, res) => {
   sendSuccess(res, { submissions: docs.map(normalizeSubmission) });
 });
 
-app.get("/api/assignment-feedback", requireAuth(), async (req, res) => {
+app.get("/api/assignment-feedback", requireAuth(), validateRequest(schemas.assignmentFeedbackList), async (req, res) => {
   const auth = req.auth;
   const db = await getDb();
 
@@ -1438,35 +1820,47 @@ app.get("/api/assignment-feedback", requireAuth(), async (req, res) => {
   const assignmentId = String(req.query.assignmentId || "").trim();
   const studentId = String(req.query.studentId || "").trim();
 
-  const clauses = [];
-  if (assignmentId) clauses.push({ assignmentId });
-  if (studentId) clauses.push({ studentId });
+  if (!["student", "faculty"].includes(auth.role)) {
+    return sendFailure(res, "Forbidden.", 403);
+  }
+
+  let feedback = (await loadFeedbackDocuments(db)).map((doc) => normalizeFeedback(doc));
+
   if (auth.role === "student") {
-    clauses.push({ studentId: String(auth.sub) });
-  } else if (auth.role === "faculty") {
+    const account = await findStudentAccount(db, String(auth.sub));
+    const ids = studentIdentifierAliases(account || {}, { id: String(auth.sub) });
+    feedback = feedback.filter((entry) => ids.includes(String(entry.studentId)));
+  }
+
+  if (auth.role === "faculty") {
     if (!sectionId) return sendFailure(res, "sectionId is required for faculty.", 400);
     const owns = await facultyOwnsSection(db, String(auth.sub), sectionId);
     if (!owns) return sendFailure(res, "Forbidden: section does not belong to this faculty.", 403);
-    clauses.push({ $or: [{ sectionId }, { classId: sectionId }] });
-    const facultyObjectId = parseMongoId(auth.sub);
-    clauses.push({
-      $or: [
-        { facultyId: String(auth.sub) },
-        ...(facultyObjectId ? [{ facultyId: facultyObjectId }] : [])
-      ]
-    });
-  } else {
-    return sendFailure(res, "Forbidden.", 403);
+    feedback = feedback.filter((entry) => String(entry.facultyId) === String(auth.sub));
   }
-  if (sectionId && auth.role === "student") clauses.push({ $or: [{ sectionId }, { classId: sectionId }] });
 
-  const filter = clauses.length ? { $and: clauses } : {};
+  if (assignmentId) {
+    feedback = feedback.filter((entry) => String(entry.assignmentId) === assignmentId);
+  }
 
-  const docs = await db.collection("assignmentFeedback").find(filter).sort({ createdAt: -1 }).limit(200).toArray();
-  sendSuccess(res, { feedback: docs.map(normalizeFeedback) });
+  if (studentId) {
+    const account = await findStudentAccount(db, studentId);
+    const ids = studentIdentifierAliases(account || {}, { id: studentId });
+    feedback = feedback.filter((entry) => ids.includes(String(entry.studentId)));
+  }
+
+  if (sectionId) {
+    const sectionDoc = (await collectionExists(db, "sections"))
+      ? await db.collection("sections").findOne({ $or: [{ _id: parseMongoId(sectionId) }, { id: sectionId }, { sectionId }] })
+      : null;
+    const sectionIds = sectionIdentifierAliases(sectionDoc, sectionId);
+    feedback = feedback.filter((entry) => sectionIds.includes(String(entry.sectionId || entry.classId)));
+  }
+
+  sendSuccess(res, { feedback: feedback.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt)).slice(0, 200) });
 });
 
-app.post("/api/course-evaluations", requireAuth("faculty"), async (req, res) => {
+app.post("/api/course-evaluations", requireAuth("faculty"), validateRequest(schemas.courseEvaluationCreate), async (req, res) => {
   const { sectionId, title } = req.body || {};
   if (!String(sectionId || "").trim()) return sendFailure(res, "sectionId is required.", 400);
 
@@ -1480,10 +1874,11 @@ app.post("/api/course-evaluations", requireAuth("faculty"), async (req, res) => 
     title: String(title || "Course Evaluation").trim()
   });
 
+  invalidateDatasetCache();
   sendSuccess(res, { evaluation: record }, 201);
 });
 
-app.post("/api/evaluation-entries", requireAuth("student"), async (req, res) => {
+app.post("/api/evaluation-entries", requireAuth("student"), validateRequest(schemas.evaluationEntryCreate), async (req, res) => {
   const { evaluationId, rating, comment } = req.body || {};
   if (!String(evaluationId || "").trim()) return sendFailure(res, "evaluationId is required.", 400);
   const numericRating = Number(rating);
@@ -1496,10 +1891,11 @@ app.post("/api/evaluation-entries", requireAuth("student"), async (req, res) => 
     comment: String(comment || "").trim()
   });
 
+  invalidateDatasetCache();
   sendSuccess(res, { entry: record }, 201);
 });
 
-app.get("/api/course-evaluations/:id/summary", requireAuth("faculty"), async (req, res) => {
+app.get("/api/course-evaluations/:id/summary", requireAuth("faculty"), validateRequest(schemas.idParam), async (req, res) => {
   const db = await getDb();
   const evaluationId = String(req.params.id);
   const entries = await db.collection("evaluationEntries").find({ evaluationId }).toArray();
@@ -1524,7 +1920,7 @@ app.get("/api/course-evaluations/:id/summary", requireAuth("faculty"), async (re
   });
 });
 
-app.get("/api/faculty/dashboard", requireAuth("faculty"), async (req, res) => {
+app.get("/api/faculty/dashboard", requireAuth("faculty"), validateRequest(schemas.facultyDashboard), async (req, res) => {
   const dataset = await loadDataset();
   const classId = req.query.classId || req.query.section || "";
   const facultyId = String(req.auth.sub);
@@ -1550,7 +1946,7 @@ app.get("/api/student/report", requireAuth("student"), async (req, res) => {
   sendSuccess(res, report);
 });
 
-app.get("/api/faculty/student-report", requireAuth("faculty"), async (req, res) => {
+app.get("/api/faculty/student-report", requireAuth("faculty"), validateRequest(schemas.facultyStudentReport), async (req, res) => {
   const studentId = String(req.query.studentId || "").trim();
   if (!studentId) return sendFailure(res, "studentId is required.", 400);
 
@@ -1589,7 +1985,7 @@ app.get("/api/faculty/student-report", requireAuth("faculty"), async (req, res) 
   sendSuccess(res, report);
 });
 
-app.get("/api/analytics/student-report", requireAuth(), async (req, res) => {
+app.get("/api/analytics/student-report", requireAuth(), validateRequest(schemas.analyticsStudentReport), async (req, res) => {
   const auth = req.auth;
   const studentId = auth.role === "student" ? String(auth.sub) : String(req.query.studentId || "").trim();
   const sectionId = String(req.query.sectionId || req.query.classId || "").trim();
@@ -1607,7 +2003,7 @@ app.get("/api/analytics/student-report", requireAuth(), async (req, res) => {
   sendSuccess(res, report);
 });
 
-app.get("/api/analytics/class-insights", requireAuth("faculty"), async (req, res) => {
+app.get("/api/analytics/class-insights", requireAuth("faculty"), validateRequest(schemas.analyticsClassInsights), async (req, res) => {
   const sectionId = String(req.query.sectionId || req.query.classId || "").trim();
   const assignmentId = String(req.query.assignmentId || "").trim();
   const db = await getDb();
@@ -1617,7 +2013,7 @@ app.get("/api/analytics/class-insights", requireAuth("faculty"), async (req, res
   sendSuccess(res, insights);
 });
 
-app.get("/api/analytics/at-risk", requireAuth("faculty"), async (req, res) => {
+app.get("/api/analytics/at-risk", requireAuth("faculty"), validateRequest(schemas.analyticsClassInsights), async (req, res) => {
   const sectionId = String(req.query.sectionId || req.query.classId || "").trim();
   const assignmentId = String(req.query.assignmentId || "").trim();
   const db = await getDb();
@@ -1627,7 +2023,7 @@ app.get("/api/analytics/at-risk", requireAuth("faculty"), async (req, res) => {
   sendSuccess(res, { section: insights.section, atRiskStudents: insights.atRiskStudents });
 });
 
-app.get("/api/analytics/mistake-tags", requireAuth("faculty"), async (req, res) => {
+app.get("/api/analytics/mistake-tags", requireAuth("faculty"), validateRequest(schemas.analyticsClassInsights), async (req, res) => {
   const sectionId = String(req.query.sectionId || req.query.classId || "").trim();
   const assignmentId = String(req.query.assignmentId || "").trim();
   const db = await getDb();
@@ -1637,23 +2033,24 @@ app.get("/api/analytics/mistake-tags", requireAuth("faculty"), async (req, res) 
   sendSuccess(res, { section: insights.section, commonMistakes: insights.commonMistakes });
 });
 
-app.get("/api/admin/overview", async (_req, res) => {
+app.get("/api/admin/overview", requireAdminAccess(), async (_req, res) => {
   const dataset = await loadDataset();
-  if (!ENABLE_ADMIN) return sendFailure(res, "Admin API disabled.", 403);
-  const token = bearerToken(_req);
-  const auth = token ? verifyToken(token) : null;
-  if (!auth || auth.role !== "faculty") return sendFailure(res, "Authentication required.", 401);
   sendSuccess(res, buildAdminOverview(dataset));
 });
 
-app.get("/api/admin/collections", (_req, res) => {
-  if (!ENABLE_ADMIN) return sendFailure(res, "Admin API disabled.", 403);
-  const token = bearerToken(_req);
-  const auth = token ? verifyToken(token) : null;
-  if (!auth || auth.role !== "faculty") return sendFailure(res, "Authentication required.", 401);
-
+app.get("/api/admin/collections", requireAdminAccess(), (_req, res) => {
   sendSuccess(res, {
     collections: Object.keys(allowedCollections),
+    metadata: {
+      faculties: { label: "Faculty Accounts", description: "Faculty profiles, passwords, and department ownership." },
+      students: { label: "Student Accounts", description: "Student records mapped to sections." },
+      sections: { label: "Sections", description: "Teaching groups, courses, and section-level mistake tags." },
+      assignments: { label: "Assignments", description: "Assignments with due dates, topics, and file details." },
+      submissions: { label: "Submissions", description: "Student work, status, timestamps, and upload links." },
+      assignmentFeedback: { label: "Assignment Feedback", description: "Scores, comments, and mistake tags used for analytics." },
+      courseEvaluations: { label: "Course Evaluations", description: "Evaluation forms issued for sections." },
+      evaluationEntries: { label: "Evaluation Entries", description: "Rating responses submitted by students." }
+    },
     templates: {
       faculties: { name: "", email: "", password: "", department: "", role: "faculty", sectionIds: [] },
       students: { name: "", email: "", password: "", sectionId: "", role: "student" },
@@ -1667,49 +2064,36 @@ app.get("/api/admin/collections", (_req, res) => {
   });
 });
 
-app.get("/api/admin/records/:collection", async (req, res) => {
-  if (!ENABLE_ADMIN) return sendFailure(res, "Admin API disabled.", 403);
-  const token = bearerToken(req);
-  const auth = token ? verifyToken(token) : null;
-  if (!auth || auth.role !== "faculty") return sendFailure(res, "Authentication required.", 401);
+app.get("/api/admin/records/:collection", requireAdminAccess(), validateRequest(schemas.adminCollectionParams), async (req, res) => {
   const model = getModel(req.params.collection);
   const records = await model.findAll();
-  sendSuccess(res, { records });
+  sendSuccess(res, { records: records.map((record) => sanitizeAdminRecord(req.params.collection, record)) });
 });
 
-app.post("/api/admin/records/:collection", async (req, res) => {
-  if (!ENABLE_ADMIN) return sendFailure(res, "Admin API disabled.", 403);
-  const token = bearerToken(req);
-  const auth = token ? verifyToken(token) : null;
-  if (!auth || auth.role !== "faculty") return sendFailure(res, "Authentication required.", 401);
+app.post("/api/admin/records/:collection", requireAdminAccess(), validateRequest(schemas.adminCollectionParams), async (req, res) => {
   const model = getModel(req.params.collection);
   const payload = await preprocessAdminDocument(req.params.collection, req.body || {});
   const record = await model.create(payload);
-  sendSuccess(res, { record }, 201);
+  invalidateDatasetCache();
+  sendSuccess(res, { record: sanitizeAdminRecord(req.params.collection, record) }, 201);
 });
 
-app.put("/api/admin/records/:collection/:id", async (req, res) => {
-  if (!ENABLE_ADMIN) return sendFailure(res, "Admin API disabled.", 403);
-  const token = bearerToken(req);
-  const auth = token ? verifyToken(token) : null;
-  if (!auth || auth.role !== "faculty") return sendFailure(res, "Authentication required.", 401);
+app.put("/api/admin/records/:collection/:id", requireAdminAccess(), validateRequest(schemas.adminRecordParams), async (req, res) => {
   const model = getModel(req.params.collection);
   const payload = await preprocessAdminDocument(req.params.collection, req.body || {});
   const record = await model.update(req.params.id, payload);
-  sendSuccess(res, { record });
+  invalidateDatasetCache();
+  sendSuccess(res, { record: sanitizeAdminRecord(req.params.collection, record) });
 });
 
-app.delete("/api/admin/records/:collection/:id", async (req, res) => {
-  if (!ENABLE_ADMIN) return sendFailure(res, "Admin API disabled.", 403);
-  const token = bearerToken(req);
-  const auth = token ? verifyToken(token) : null;
-  if (!auth || auth.role !== "faculty") return sendFailure(res, "Authentication required.", 401);
+app.delete("/api/admin/records/:collection/:id", requireAdminAccess(), validateRequest(schemas.adminRecordParams), async (req, res) => {
   const model = getModel(req.params.collection);
   await model.remove(req.params.id);
+  invalidateDatasetCache();
   sendSuccess(res, { ok: true });
 });
 
-app.post("/api/submissions", requireAuth("student"), async (req, res) => {
+app.post("/api/submissions", requireAuth("student"), validateRequest(schemas.studentSubmissionCreate), async (req, res) => {
   const { assignmentId, content, fileUrl, fileName, fileDataBase64, fileMimeType } = req.body || {};
   const studentId = String(req.auth.sub);
 
@@ -1805,6 +2189,7 @@ app.post("/api/submissions", requireAuth("student"), async (req, res) => {
     submittedLate,
     submittedAt
   });
+  invalidateDatasetCache();
 
   const report = await buildStudentReportAggregated(String(studentId))
     || buildStudentReport(await loadDataset(), String(studentId));
@@ -1816,7 +2201,7 @@ app.post("/api/submissions", requireAuth("student"), async (req, res) => {
   }, 201);
 });
 
-app.post("/api/feedback", requireAuth("faculty"), async (req, res) => {
+app.post("/api/feedback", requireAuth("faculty"), validateRequest(schemas.feedbackCreate), async (req, res) => {
   const { studentId, assignmentId, assignmentTitle, comments, score, tags, submissionId, content } = req.body || {};
   const facultyId = String(req.auth.sub);
   const feedbackText = String(comments || "").trim();
@@ -1872,6 +2257,7 @@ app.post("/api/feedback", requireAuth("faculty"), async (req, res) => {
   });
 
   await updateSubmissionStatus(submission.id, "reviewed");
+  invalidateDatasetCache();
   const refreshed = await loadDataset();
   const report = buildStudentReport(refreshed, String(studentId));
 
@@ -1885,7 +2271,24 @@ app.post("/api/feedback", requireAuth("faculty"), async (req, res) => {
 
 app.get("/api/health", async (_req, res) => {
   await getDb();
-  sendSuccess(res, { ok: true, port: PORT, dataSource: "mongo", dbName: DB_NAME });
+  sendSuccess(res, {
+    ok: true,
+    port: PORT,
+    dataSource: "mongo",
+    dbName: DB_NAME,
+    uptimeSeconds: Math.round(process.uptime()),
+    requestTimeoutMs: REQUEST_TIMEOUT_MS,
+    cache: {
+      enabled: true,
+      ttlMs: DATASET_CACHE_TTL_MS,
+      warm: Boolean(datasetCache.value),
+      refreshedAt: datasetCache.refreshedAt ? new Date(datasetCache.refreshedAt).toISOString() : null
+    },
+    memory: {
+      rssMb: Math.round(process.memoryUsage().rss / 1024 / 1024),
+      heapUsedMb: Math.round(process.memoryUsage().heapUsed / 1024 / 1024)
+    }
+  });
 });
 
 app.get("/", (_req, res) => {
@@ -1894,10 +2297,42 @@ app.get("/", (_req, res) => {
 
 app.use((error, _req, res, _next) => {
   const status = error.statusCode || 500;
-  if (status >= 500) console.error(error);
-  sendFailure(res, error.message || "Internal server error.", status);
+  const message = status === 408 ? "Request timed out." : (error.message || "Internal server error.");
+  const details = Array.isArray(error.details) ? error.details : undefined;
+  if (status >= 500) {
+    logger.error("request.failed", {
+      requestId: _req.requestId || "",
+      method: _req.method,
+      path: _req.originalUrl,
+      statusCode: status,
+      error
+    });
+  } else {
+    logger.warn("request.rejected", {
+      requestId: _req.requestId || "",
+      method: _req.method,
+      path: _req.originalUrl,
+      statusCode: status,
+      reason: message,
+      details
+    });
+  }
+  sendFailure(res, message, status, { requestId: _req.requestId || "", ...(details ? { details } : {}) });
 });
 
 app.listen(PORT, () => {
-  console.log(`Build a platform server running on http://localhost:${PORT}`);
+  logger.info("server.started", {
+    port: PORT,
+    dbName: DB_NAME,
+    requestTimeoutMs: REQUEST_TIMEOUT_MS,
+    rateLimitWindowMs: config.rateLimitWindowMs
+  });
+});
+
+process.on("unhandledRejection", (error) => {
+  logger.error("process.unhandledRejection", { error });
+});
+
+process.on("uncaughtException", (error) => {
+  logger.error("process.uncaughtException", { error });
 });
